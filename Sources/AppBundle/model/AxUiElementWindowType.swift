@@ -120,6 +120,14 @@ extension AxUiElementMock {
         _ activationPolicy: NSApplication.ActivationPolicy,
         _ windowLevel: MacOsWindowLevel?,
     ) -> ResOrTimeout<Bool> {
+        // AquaSpace: Notification Center windows are never windows. They show notification
+        // banners and, on macOS 27.3, the "Display In Use" banner of the app control indicator.
+        // A banner has a close button, so the accessory rule below lets it through as a dialog.
+        // A dialog goes to the floating container, and binding makes that container the most
+        // recent child of the workspace. When the banner closed, MacWindow.garbageCollect
+        // focused the most recent floating window, which often belonged to another app.
+        if id == .notificationCenter { return .succ(false) }
+
         if windowLevel != .normalWindow &&
             // todo: Slowly roll out windowLevel for applications for which we have the appropriate dumps
             (id == .slack || id == .chrome || id?.isFirefox == true || id == .braveBrowser || id == .screenstudio || id == .cleanshotx || id == .iterm2 || id == .outlook || id == .codex || id == .wisprFlow || id == .finder)
