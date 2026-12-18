@@ -24,14 +24,16 @@ def prepare(args):
     for relative in ('AppBundle/windowLevelCache.swift', 'AppBundle/model/KnownBundleId.swift',
                      'AppBundle/model/AxUiElementWindowType.swift', 'AppBundle/util/AxUiElementMock.swift',
                      'AppBundle/util/AwaitableOneTimeBroadcastLatch.swift', 'AppBundle/util/UniqueToken.swift',
+                     'AppBundle/util/Point.swift',
                      'AppBundle/model/PendingWindowRestoration.swift', 'AppBundle/model/WindowManagerSession.swift',
-                     'Common/util/Nullable.swift', 'Common/util/TaskEx.swift'):
+                     'Common/util/TaskEx.swift'):
         text = harness.retarget_imports(harness.SwiftSource('Sources/' + relative).text,
                                         drop=('CoreGraphics', 'AppKit', 'Common'))
         if relative.endswith('/windowLevelCache.swift'):
             # Private cache state is reset only inside this isolated copy.
             text += '\n@MainActor func resetReplayCache() { cache = [:]; wip = nil }\n'
         package.write(source + relative.split('/')[-1], text)
+    package.write(source + 'ResOrTimeout.swift', harness.res_or_timeout_source())
     for name in ('ReplayAX.swift', 'ReplayRuntime.swift'):
         package.copy(source + name, harness.SHARED_SWIFT / name)
     support = harness.ROOT / 'script/hidden-handoff-offline'

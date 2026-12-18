@@ -27,7 +27,42 @@ final class AxWindow {
     let restorationToken = UUID()
     let windowId: UInt32
     let ax: AXUIElement
+    // Upstream's native-tab heuristic compares these. It is off in AquaSpace, so any value works.
+    let fingerprint = AxNativeTabGroupFingerprint(axSubrole: "", hasCloseButton: true, hasFullscreenButton: true, hasMinimizeButton: true)
     init(_ ax: AXUIElement) { windowId = ax.owner!; self.ax = ax }
+}
+extension ReplayAquaApp.WindowRefresh {
+    /// The macOS window IDs that this refresh keeps alive. With upstream's native tabs off,
+    /// an OpaqueWindowId is the macOS window ID and every kept window is `.alive`.
+    var aliveWindowIds: [UInt32] {
+        (windows.valueOrNilIfTimeout ?? [:]).filter { $0.value == .alive }.keys.map { UInt32($0.rawId) }
+    }
+}
+// Production copies upstream's flag from nativeTabSeam.swift at startup (initAppBundle).
+var experimentalNativeTabs: Bool { aquaSpaceUpstreamNativeTabs }
+@MainActor func isInClosedWindowsCache(_ windowId: OpaqueWindowId) -> Bool { false }
+extension OpaqueWindowId: ExpressibleByIntegerLiteral {
+    public init(integerLiteral value: UInt32) { self.init(UInt64(value)) }
+}
+extension Sequence {
+    func associate<Value>(with valueProducer: (Element) -> Value) -> [Element: Value] where Element: Hashable {
+        Dictionary(map { ($0, valueProducer($0)) }, uniquingKeysWith: { _, last in last })
+    }
+    func filterNotNil<Unwrapped>() -> [Unwrapped] where Element == Unwrapped? { compactMap { $0 } }
+}
+extension Array {
+    /// Production runs the reads concurrently on the main actor; one after another
+    /// keeps the replay deterministic. Every read still completes before any binding.
+    @MainActor func mapConcurrentlyOnMain<R>(_ cm: CancellationMode, _ transform: @MainActor (Element) async throws -> R) async throws -> [R] {
+        var result: [R] = []
+        for element in self { result.append(try await transform(element)) }
+        return result
+    }
+}
+/// The vendored stock v0.21.3 refresh still reads AX with the API of that release.
+extension AXUIElement {
+    func get<Attr: ReadableAttr>(_ attr: Attr) -> Attr.T? { getIndividual(attr).valueOrNil }
+    func containingWindowId() -> CGWindowID? { containingNativeWindowId().valueOrNil }
 }
 extension Dictionary where Key == UInt32, Value == AxWindow {
     @discardableResult
@@ -59,8 +94,8 @@ enum AxUiElementWindowType: Sendable { case window, dialog, popup }
 enum MacOsWindowLevel { case normalWindow }
 extension AXUIElement {
     func getWindowType(axApp: AXUIElement, _ bundle: KnownBundleId?, _ policy: String,
-                       _ level: MacOsWindowLevel?) -> AxUiElementWindowType {
-        attributes["windowType"] as? AxUiElementWindowType ?? .window
+                       _ level: MacOsWindowLevel?) -> ResOrTimeout<AxUiElementWindowType> {
+        timesOut ? .timeout : .succ(attributes["windowType"] as? AxUiElementWindowType ?? .window)
     }
 }
 @MainActor enum TrayMenuModel {
@@ -78,26 +113,26 @@ extension AXUIElement {
     static var peers: [Int] = []
     static var inventoryError = false
     static var yields = 0
-    static var mutations: [UInt32] = []
+    static var mutations: [OpaqueWindowId] = []
     static var foreground: Int32? = 99
     static var detectedRule: ((MacWindow) async -> Void)?
     static var callbacks: [WindowDetectedCallback]?
     static var beforeDetection: (() async throws -> Void)?
     static var awaitSize: (() async throws -> CGSize?)?
-    static var awaitType: (() async throws -> AxUiElementWindowType)?
+    static var awaitType: (() async throws -> ResOrTimeout<AxUiElementWindowType>)?
     static var awaitFullscreen: (() async throws -> Bool)?
     static var awaitMinimized: (() async throws -> Bool)?
     static var awaitWindowCount: (() async throws -> Int?)?
     static var nativeWrites: [String] = []
-    static var unbinds: [UInt32] = []
-    static var awaitCenter: ((MacWindow) async throws -> CGPoint?)?
+    static var unbinds: [OpaqueWindowId] = []
+    static var awaitCenter: ((MacWindow) async throws -> Point?)?
     static var commandRefresh: (() async -> Void)?
     static var geometryTarget: MacWindow?
-    static var mruWrites: [UInt32] = []
+    static var mruWrites: [OpaqueWindowId] = []
     static var normalizeOrientation = false
 }
 @MainActor func getRestorationWindowOwners() -> [UInt32: Set<Int32>]? { Simulation.owners }
-@MainActor func getWindowLevel(for id: UInt32, _ cm: CancellationMode) async throws -> MacOsWindowLevel? { .normalWindow }
+@MainActor func getWindowLevel(forNativeId id: UInt32, _ cm: CancellationMode) async throws -> MacOsWindowLevel? { .normalWindow }
 @MainActor enum WindowManagerProcesses {
     static func restorationOwner(_ pid: Int32) -> WindowRestorationOwner? { Simulation.processes[pid] }
 }
@@ -120,6 +155,7 @@ extension AXUIElement {
     }
 }
 @MainActor var focus = ReplayFocus()
+@MainActor var globalFocus: ReplayFocus { focus }
 let WEIGHT_AUTO: CGFloat = 0
 let INDEX_BIND_LAST = 0
 @MainActor final class ReplayParent {
@@ -127,12 +163,18 @@ let INDEX_BIND_LAST = 0
     let floating: Bool
     var isAttached = true
     var nodeWorkspace: Workspace? { isAttached ? workspace : nil }
-    var children: [MacWindow] { MacWindow.allWindows.filter { $0.parent === self }.sorted { $0.windowId < $1.windowId } }
+    var children: [MacWindow] { MacWindow.allWindows.filter { $0.parent === self }.sorted { $0.windowId.rawId < $1.windowId.rawId } }
     var parent: ReplayParent?
     var parentsWithSelf: [ReplayParent] { [self] + (parent?.parentsWithSelf ?? []) }
     var allLeafWindowsRecursive: [MacWindow] { MacWindow.allWindows.filter { $0.parent?.parentsWithSelf.contains { $0 === self } == true } }
+    // Every replay window is alive (WindowLifeStatus.alive), so all windows are inhabited.
+    var allInhabitedLeafWindowsRecursive: [MacWindow] { allLeafWindowsRecursive }
     enum Layout { case tiles, accordion }
-    enum Orientation { case h, v; var opposite: Self { self == .h ? .v : .h } }
+    enum Orientation {
+        case h, v
+        var opposite: Self { self == .h ? .v : .h }
+        mutating func flip() { self = opposite }
+    }
     var layout: Layout = .tiles
     var _orientation: Orientation = .h
     var orientation: Orientation { _orientation }
@@ -145,11 +187,12 @@ let INDEX_BIND_LAST = 0
     lazy var floatingContainer = ReplayParent(self, floating: true)
     lazy var macOsNativeFullscreenWindowsContainer = ReplayParent(self, floating: false)
     var allLeafWindowsRecursive: [MacWindow] { MacWindow.allWindows.filter { $0.nodeWorkspace === self } }
-    var floatingWindows: [MacWindow] { allLeafWindowsRecursive.filter { $0.isFloating }.sorted { $0.windowId < $1.windowId } }
+    var allInhabitedLeafWindowsRecursive: [MacWindow] { allLeafWindowsRecursive }
+    var floatingWindows: [MacWindow] { allLeafWindowsRecursive.filter { $0.isFloating }.sorted { $0.windowId.rawId < $1.windowId.rawId } }
     var mostRecentWindowRecursive: MacWindow? { allLeafWindowsRecursive.first }
     func focusWorkspace() -> Bool { setFocus(to: ReplayFocus(emptyWorkspace: self)) }
-    func findLeafWindowRecursive(snappedTo: CardinalDirection) -> MacWindow? { rootTilingContainer.allLeafWindowsRecursive.first }
-    var workspaceMonitor: ReplayMonitor { ReplayMonitor() }
+    func findInhabitedLeafWindowRecursive(snappedTo: CardinalDirection) -> MacWindow? { rootTilingContainer.allLeafWindowsRecursive.first }
+    var workspaceMonitorInfo: ReplayMonitor { ReplayMonitor() }
     var floatingWindowsContainer: ReplayParent { floatingContainer }
     static var registry: [String: Workspace] = [:]
     static var all: [Workspace] { Array(registry.values) }
@@ -166,14 +209,23 @@ struct WorkspaceName {
 enum ReplayParentCase {
     case tilingContainer(ReplayParent), floatingWindowsContainer(ReplayParent)
     case macosMinimizedWindowsContainer,
-         macosFullscreenWindowsContainer, macosHiddenAppsWindowsContainer, macosPopupWindowsContainer, unbound
+         macosFullscreenWindowsContainer, macosHiddenAppsWindowsContainer, macosPopupWindowsContainer
 }
 @MainActor final class MacWindow: Equatable {
     nonisolated static func == (lhs: MacWindow, rhs: MacWindow) -> Bool { lhs === rhs }
-    static var allWindowsMap: [UInt32: MacWindow] = [:]
+    static var allWindowsMap: [OpaqueWindowId: MacWindow] = [:]
     static var allWindows: [MacWindow] { Array(allWindowsMap.values) }
-    static func get(byId id: UInt32) -> MacWindow? { allWindowsMap[id] }
-    let windowId: UInt32
+    static func get(byId id: OpaqueWindowId) -> MacWindow? { allWindowsMap[id] }
+    /// Like Window.get(byNativeId:pid:): the app maps the macOS window ID to the model window.
+    static func get(byNativeId id: UInt32, pid: Int32) -> MacWindow? {
+        allWindows.first { $0.nativeWindowId == id && $0.macApp.pid == pid }
+    }
+    /// Upstream's native tabs are off, so the opaque ID is the macOS window ID
+    /// (MacApp.nativeWindowId(of:)). A test can set another macOS ID to prove that the
+    /// handoff code maps IDs instead of reusing them.
+    var nativeIdForTest: UInt32?
+    var nativeWindowId: UInt32? { nativeIdForTest ?? UInt32(exactly: windowId.rawId) }
+    let windowId: OpaqueWindowId
     let macApp: ReplayAquaApp
     var app: ReplayAquaApp { macApp }
     var parent: ReplayParent?
@@ -183,7 +235,7 @@ enum ReplayParentCase {
     var discoveryInitialization: WindowDiscoveryInitialization?
     var userMutationToken = UUID()
     var lastFloatingSize: CGSize?
-    var lastAppliedLayoutVirtualRect: CGRect?
+    var lastAppliedLayoutVirtualRect: ReplayRect?
     var lastAppliedLayoutPhysicalRect: CGRect?
     var layoutReason: ReplayLayoutReason = .standard
     var visualWorkspace: Workspace? { nodeWorkspace }
@@ -192,12 +244,17 @@ enum ReplayParentCase {
     var isBound: Bool { parent != nil }
     var isFloating: Bool { parent?.floating == true }
     var allLeafWindowsRecursive: [MacWindow] { [self] }
-    var windowParentCases: ReplayParentCase {
+    var windowParentCases: ReplayParentCase? {
         if let specialParent { return specialParent }
-        guard let parent else { return .unbound }
+        guard let parent else { return nil }
         return parent.floating ? .floatingWindowsContainer(parent) : .tilingContainer(parent)
     }
-    init(_ id: UInt32, app: ReplayAquaApp) {
+    /// Replay containers are always alive, so this is the direct tiling parent.
+    func nearestAliveTilingParent() -> (parent: ReplayParent, index: Int)? {
+        guard let parent, !parent.floating, let index = ownIndex(in: .all) else { return nil }
+        return (parent, index)
+    }
+    init(_ id: OpaqueWindowId, app: ReplayAquaApp) {
         windowId = id; macApp = app; parent = Workspace.get(byName: "default").rootTilingContainer
     }
     func bindAsFloatingWindow(to workspace: Workspace) { bind(to: workspace.floatingContainer, adaptiveWeight: 0, index: 0) }
@@ -211,7 +268,7 @@ enum ReplayParentCase {
     func asMacWindow() -> Self { self }
     func setNativeFullscreen(_ value: Bool) { Simulation.nativeWrites.append("fullscreen") }
     func setNativeMinimized(_ value: Bool) { Simulation.nativeWrites.append("minimize") }
-    func setAxFrame(_ point: CGPoint?, _ size: CGSize?) { Simulation.nativeWrites.append("frame") }
+    func setAxFrame(_ point: Point?, _ size: CGSize?) { Simulation.nativeWrites.append("frame") }
     func garbageCollect(skipClosedWindowsCache: Bool) { MacWindow.allWindowsMap.removeValue(forKey: windowId) }
     func closeAxWindow() { Simulation.nativeWrites.append("close"); MacWindow.allWindowsMap.removeValue(forKey: windowId) }
     @discardableResult func unbindFromParent() -> BindingData {
@@ -220,26 +277,34 @@ enum ReplayParentCase {
         return data
     }
     func focusWindow() -> Bool { setFocus(to: ReplayFocus(windowOrNil: self)) }
-    func closestParent(hasChildrenInDirection direction: CardinalDirection, withLayout: Layout?) -> (ReplayParent, Int)? {
-        guard let parent, let index = ownIndex, index + direction.focusOffset < parent.children.count else { return nil }
-        return (parent, index)
+    func closestParent(hasInhabitedChildrenInDirection direction: CardinalDirection, withLayout: Layout?) -> (ReplayParent, Int, Int)? {
+        guard let parent, let index = ownIndex(in: .all), index + direction.focusOffset < parent.children.count else { return nil }
+        return (parent, index, index + direction.focusOffset)
     }
-    func findLeafWindowRecursive(snappedTo: CardinalDirection) -> Self? { self }
+    func findInhabitedLeafWindowRecursive(snappedTo: CardinalDirection) -> Self? { self }
     func markAsMostRecentChild() { Simulation.mruWrites.append(windowId) }
-    func getCenter(_ cm: CancellationMode) async throws -> CGPoint? { try await Simulation.awaitCenter?(self) ?? CGPoint(x: Double(windowId), y: 0) }
-    var ownIndex: Int? { parent?.children.firstIndex { $0 === self } }
+    func getCenter(_ cm: CancellationMode) async throws -> Point? { try await Simulation.awaitCenter?(self) ?? Point(x: Double(windowId.rawId), y: 0) }
+    enum HabitationScope { case all, inhabitedOnly }
+    func ownIndex(in scope: HabitationScope) -> Int? { parent?.children.firstIndex { $0 === self } }
 }
 
 struct ReplayMonitor {
     let visibleRectPaddedByOuterGaps = CGRect(x: 0, y: 0, width: 1000, height: 1000)
-    @MainActor func setActiveWorkspace(_ workspace: Workspace) -> Bool { true }
-    @MainActor var activeWorkspace: Workspace { Workspace.get(byName: "monitor") }
+    @MainActor func setVisibleWorkspace(_ workspace: Workspace) -> Bool { true }
+    @MainActor var visibleWorkspace: Workspace { Workspace.get(byName: "monitor") }
     @MainActor func findRelativeMonitor(inDirection: CardinalDirection) -> ([Self], Int)? { ([self], 1) }
 }
 typealias MonitorInfo = ReplayMonitor
-extension CGPoint {
+/// The last layout rectangle of a window. Production computes its center the same way.
+struct ReplayRect {
+    var center: Point
+}
+extension Point {
     func coerce(in rect: CGRect) -> Self? { self }
-    @MainActor func findWindowRecursively(in parent: ReplayParent, virtual: Bool, fullscreenCoversAll: Bool) -> MacWindow? { Simulation.geometryTarget }
+    /// Like the production tree search: only a window in `parent` now can be the target.
+    @MainActor func findWindowRecursively(in parent: ReplayParent, virtual: Bool, fullscreenCoversAll: Bool) -> MacWindow? {
+        Simulation.geometryTarget.flatMap { $0.parent === parent ? $0 : nil }
+    }
     func getProjection(_ orientation: ReplayParent.Orientation) -> CGFloat { orientation == .h ? x : y }
 }
 extension Array {
@@ -255,8 +320,8 @@ typealias TreeNode = MacWindow
 typealias NonLeafTreeNodeObject = ReplayParent
 struct CmdEnv {
     static let defaultEnv = Self()
-    var windowId: UInt32?
-    func withWindowId(_ id: UInt32) -> Self { Self(windowId: id) }
+    var windowId: OpaqueWindowId?
+    func withWindowId(_ id: OpaqueWindowId) -> Self { Self(windowId: id) }
 }
 @MainActor class CmdIo {
     var stdout: [String] = [], stderr: [String] = []
@@ -346,7 +411,7 @@ indirect enum Shell<T> {
 }
 @MainActor let config = ReplayConfig()
 struct ReplayEvent {
-    static func windowDetected(windowId: UInt32, workspace: String?, appBundleId: String?, appName: String?) -> Self { Self() }
+    static func windowDetected(windowId: OpaqueWindowId, workspace: String?, appBundleId: String?, appName: String?) -> Self { Self() }
 }
 func broadcastEvent(_ event: ReplayEvent) {}
 extension ReplayAquaApp {
@@ -386,7 +451,7 @@ extension ReplayFocus {
 }
 enum CardinalDirection { case right; var focusOffset: Int { 1 }; var opposite: Self { self } }
 struct FocusCmdArgs {
-    enum Target { case direction(CardinalDirection), windowId(UInt32), dfsIndex(Int), dfsRelative(NextPrev) }
+    enum Target { case direction(CardinalDirection), windowId(OpaqueWindowId), dfsIndex(Int), dfsRelative(NextPrev) }
     enum NextPrev { case dfsNext, dfsPrev }
     enum BoundariesAction { case stop, fail, wrapAroundTheWorkspace, wrapAroundAllMonitors }
     enum Boundaries { case workspace, allMonitorsOuterFrame }
@@ -411,7 +476,10 @@ struct BindingData { let parent: ReplayParent; let adaptiveWeight: CGFloat; let 
     return BindingData(parent: workspace.rootTilingContainer, adaptiveWeight: WEIGHT_AUTO, index: INDEX_BIND_LAST)
 }
 @MainActor extension ReplayAquaApp {
-    func getAxUiElementWindowType(_ id: UInt32, _ level: MacOsWindowLevel?, _ cm: CancellationMode) async throws -> AxUiElementWindowType { try await Simulation.awaitType?() ?? .window }
+    func getWindowLevel(_ id: OpaqueWindowId, _ cm: CancellationMode) async throws -> MacOsWindowLevel? { .normalWindow }
+    func getAxUiElementWindowType(_ id: OpaqueWindowId, _ level: MacOsWindowLevel?, _ cm: CancellationMode) async throws -> ResOrTimeout<AxUiElementWindowType> {
+        try await Simulation.awaitType?() ?? .succ(.window)
+    }
     func getAxWindowsCount(_ cm: CancellationMode) async throws -> Int? { try await Simulation.awaitWindowCount?() ?? 1 }
 }
 @MainActor extension LayoutCommand {
@@ -422,7 +490,8 @@ struct CmdStdin {
     init(_ input: String) { self.input = input }
     static var emptyStdin: Self { Self("") }
 }
-extension Array { func singleOrNil() -> Element? { count == 1 ? first : nil }; func orDie() -> Self { self } }
+extension Collection { func singleOrNil() -> Element? { count == 1 ? first : nil } }
+extension Array { func orDie() -> Self { self } }
 @MainActor func bugPrompt() -> String { "replay error" }
 @MainActor func bugPrompt(_ message: String) -> String { message }
 @MainActor func windowIsntPartOfTree(_ window: Window) -> String { "unbound" }
@@ -430,7 +499,7 @@ enum ReplayLayoutReason { case standard, macos(prevParentKind: ReplayParentCase)
 @MainActor let macosPopupWindowsContainer = ReplayParent(Workspace("popup"), floating: false)
 @MainActor let macosMinimizedWindowsContainer = ReplayParent(Workspace("minimized"), floating: false)
 @MainActor func exitMacOsNativeUnconventionalState(window: Window, prevParentKind: ReplayParentCase, workspace: Workspace, _ cm: CancellationMode) async throws {
-    try await window.relayoutWindow(on: workspace, cm)
+    _ = try await window.relayoutWindow(on: workspace, cm)
 }
 struct MacosNativeFullscreenCmdArgs {
     enum Toggle { case on, off, toggle }
@@ -463,7 +532,7 @@ extension Bool {
 }
 @MainActor func resetClosedWindowsCache() {}
 // Native-tab focus history is not modeled; no discovery replay replaces a tab.
-@MainActor func replaceNativeTabFocusId(_ oldId: UInt32, _ newId: UInt32) {
+@MainActor func replaceNativeTabFocusId(_ oldId: OpaqueWindowId, _ newId: OpaqueWindowId) {
     fatalError("Native-tab focus transfer is outside the discovery replay")
 }
 @MainActor func refreshModel_nonCancellable() async { await Simulation.commandRefresh?() }

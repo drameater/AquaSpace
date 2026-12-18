@@ -51,8 +51,8 @@ final class AxNativeTabState {
         }
         var current: [UInt32: AxNativeTabObservation] = [:]
         for (id, window) in liveWindows {
-            guard window.get(Ax.roleAttr) == kAXWindowRole,
-                  window.get(Ax.subroleAttr) == kAXStandardWindowSubrole
+            guard window.getIndividual(Ax.roleAttr).valueOrNil == kAXWindowRole,
+                  window.getIndividual(Ax.subroleAttr).valueOrNil == kAXStandardWindowSubrole
             else { continue }
             let isNew = knownWindowIds.map { !$0.contains(id) && serverIds?.contains(id) == true } == true
             current[id] = try AxNativeTabObservation.read(id, window, job, isNewWindow: isNew, isRecentWindowCreation: births[id] != nil)
@@ -70,7 +70,7 @@ final class AxNativeTabState {
         let history = lostProvisional ? current : retry?.observations ?? observations
         var previous = history
         for oldId in previous.keys where current[oldId] == nil {
-            if let cached = previous[oldId], let window = cached.window, window.containingWindowId() != nil {
+            if let cached = previous[oldId], let window = cached.window, !nativeTabElementIsGone(window) {
                 let refreshed = try AxNativeTabObservation.read(oldId, window, job)
                 if cached.tabBar != nil, refreshed.tabBar == nil {
                     // The selected window now owns the shared bar. Keep its old AX identity.
@@ -201,7 +201,7 @@ private func nativeTabHistoryAfterUpdate(
             }
         }
     }
-    history = history.filter { $0.value.window.map { $0.containingWindowId() == nil } != true }
+    history = history.filter { $0.value.window.map(nativeTabElementIsGone) != true }
     return (history, unresolved)
 }
 
@@ -252,27 +252,27 @@ struct AxNativeTabObservation {
     func sharesTabContainer(with other: AxNativeTabObservation) -> Bool {
         guard let tabBar, let otherBar = other.tabBar else { return false }
         if CFEqual(tabBar, otherBar) { return true }
-        return tabBar.containingWindowId() == other.snapshot.windowId
+        return tabBar.containingNativeWindowId().valueOrNil == other.snapshot.windowId
     }
 
     func sharesTabBar(with other: AxNativeTabObservation) -> Bool {
         if let tabBar, let otherBar = other.tabBar, CFEqual(tabBar, otherBar) { return true }
         // The shared titlebar moves to the selected NSWindow. This also handles the final
         // remaining tab when the bar is no longer an exposed child of the window.
-        if let tabBar, tabBar.containingWindowId() == other.snapshot.windowId { return true }
+        if let tabBar, tabBar.containingNativeWindowId().valueOrNil == other.snapshot.windowId { return true }
         return tabs.contains { tab in other.tabs.contains { CFEqual(tab, $0) } }
     }
 
     static func read(_ windowId: UInt32, _ window: AXUIElement, _ job: RunLoopJob, isNewWindow: Bool = false, isRecentWindowCreation: Bool = false) throws -> AxNativeTabObservation {
         try job.checkCancellation()
-        let position = window.get(Ax.topLeftCornerAttr)
-        let size = window.get(Ax.sizeAttr)
-        let frame = position.flatMap { position in size.map { CGRect(origin: position, size: $0) } }
-        for child in window.get(Ax.childrenAttr) ?? [] {
+        let position = window.getIndividual(Ax.topLeftCornerAttr).valueOrNil
+        let size = window.getIndividual(Ax.sizeAttr).valueOrNil
+        let frame = position.flatMap { position in size.map { CGRect(origin: position.asCGPoint, size: $0) } }
+        for child in window.getIndividual(Ax.childrenAttr).valueOrNil ?? [] {
             try job.checkCancellation()
-            guard child.get(Ax.roleAttr) == kAXTabGroupRole,
-                  let tabs = child.get(Ax.tabsAttr), !tabs.isEmpty,
-                  tabs.allSatisfy({ $0.get(Ax.subroleAttr) == "AXTabButton" })
+            guard child.getIndividual(Ax.roleAttr).valueOrNil == kAXTabGroupRole,
+                  let tabs = child.getIndividual(Ax.tabsAttr).valueOrNil, !tabs.isEmpty,
+                  tabs.allSatisfy({ $0.getIndividual(Ax.subroleAttr).valueOrNil == "AXTabButton" })
             else { continue }
             // Content tab strips in Firefox/editors are deeper in the tree. A native titlebar
             // tab group is a direct child of the window and contains AXTabButton elements.
@@ -304,7 +304,7 @@ func nativeTabReplacements(
         for (oldId, oldObservation) in previous where !exposedIds.contains(oldId) && isNativeTabReplacement(
             previous: oldObservation.snapshot, current: newObservation.snapshot,
             exposedWindowIds: exposedIds, sharesTabBar: oldObservation.sharesTabBar(with: newObservation),
-            previousWindowClosed: oldObservation.window.map { $0.containingWindowId() == nil } == true,
+            previousWindowClosed: oldObservation.window.map(nativeTabElementIsGone) == true,
         ) {
             // Geometry cannot transfer an established independent window's slot.
             // A fresh staged first tab remains eligible during creation grace;
@@ -325,4 +325,11 @@ func nativeTabReplacements(
         result[newId] = oldId
     }
     return result
+}
+
+/// The element has no window now: a closed window or a destroyed tab bar. As before the
+/// v0.22 merge, every failed read counts, also a timeout (AXErrorCannotComplete), which
+/// AX also returns for an element whose process is gone.
+func nativeTabElementIsGone(_ element: AXUIElement) -> Bool {
+    element.containingNativeWindowId().valueOrNil == nil
 }

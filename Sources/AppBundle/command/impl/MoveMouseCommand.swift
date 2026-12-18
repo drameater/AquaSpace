@@ -26,7 +26,7 @@ struct MoveMouseCommand: Command {
                 guard WindowDiscoveryInitialization.mayRunAutomaticCommand, continuation?.mayContinue != false else { return .fail }
                 return moveMouse(io, rect.center)
             case .monitorLazyCenter:
-                let rect = target.workspace.workspaceMonitor.rect
+                let rect = target.workspace.workspaceMonitorInfo.rect
                 if rect.contains(mouse) {
                     return switch args.failIfNoop {
                         case true: .fail
@@ -36,16 +36,16 @@ struct MoveMouseCommand: Command {
                 }
                 return moveMouse(io, rect.center)
             case .monitorForceCenter:
-                return moveMouse(io, target.workspace.workspaceMonitor.rect.center)
+                return moveMouse(io, target.workspace.workspaceMonitorInfo.rect.center)
         }
     }
 }
 
-private func moveMouse(_ io: CmdIo, _ point: CGPoint) -> BinaryExitCode {
+private func moveMouse(_ io: CmdIo, _ point: Point) -> BinaryExitCode {
     let event = CGEvent(
         mouseEventSource: nil,
         mouseType: CGEventType.mouseMoved,
-        mouseCursorPosition: point,
+        mouseCursorPosition: point.asCGPoint,
         mouseButton: CGMouseButton.left,
     )
     switch event {

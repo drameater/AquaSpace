@@ -58,7 +58,7 @@ extension OfflineWindowDiscoveryTests {
         }
         switch operation {
             case .tiling: Simulation.awaitSize = { reading.open(); await resumeUser.wait(); return nil }
-            case .relayout: Simulation.awaitType = { reading.open(); await resumeUser.wait(); return .window }
+            case .relayout: Simulation.awaitType = { reading.open(); await resumeUser.wait(); return .succ(.window) }
             case .fullscreen: Simulation.awaitFullscreen = { reading.open(); await resumeUser.wait(); return false }
             case .minimize: Simulation.awaitMinimized = { reading.open(); await resumeUser.wait(); return false }
             case .close: Simulation.awaitWindowCount = { reading.open(); await resumeUser.wait(); return 1 }

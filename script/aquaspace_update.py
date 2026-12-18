@@ -568,6 +568,8 @@ class NativeSystem:
             return session
         # Old releases have no authenticated per-window identity export. Keep
         # immediate startup compatibility; they cannot authorize delayed moves.
+        # These releases predate upstream's opaque IDs, so %{window-id} is the macOS
+        # window ID that a session row needs (dev-docs/upstream-sync.md).
         windows = [line.split('\t') for line in query('list-windows', '--all', '--format',
             '%{window-id}\t%{workspace}\t%{window-layout}\t%{window-is-fullscreen}').splitlines()]
         workspaces = [line.split('\t') for line in query('list-workspaces', '--all', '--format',

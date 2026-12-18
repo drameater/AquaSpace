@@ -1,3 +1,4 @@
+import Common
 import CoreGraphics
 import Foundation
 
@@ -34,7 +35,7 @@ func getRestorationWindowOwners() -> [UInt32: Set<Int32>]? {
 @MainActor private var cache: [UInt32: MacOsWindowLevel] = [:]
 @MainActor private var wip: AwaitableOneTimeBroadcastLatch? = nil
 
-@MainActor func getWindowLevel(for windowId: UInt32, _ cm: CancellationMode) async throws -> MacOsWindowLevel? {
+@MainActor func getWindowLevel(forNativeId windowId: UInt32, _ cm: CancellationMode) async throws -> MacOsWindowLevel? {
     if let existing = cache[windowId] { return existing }
     // AquaSpace deviates from upstream be3e58df and 0d498deb here. A read that is
     // already in flight took its WindowServer list before this request, so it can

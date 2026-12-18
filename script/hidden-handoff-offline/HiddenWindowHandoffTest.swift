@@ -24,12 +24,12 @@ struct HiddenWindowHandoffTest {
             ReplayWindow(id: 28122, pid: 15654, layer: 0, onScreen: false),
         ])
         let zen = window(28122)
-        let type = zen.getWindowType(axApp: AXUIElement(), .zenBrowser, .regular, try await getWindowLevel(for: 28122, .cancellable))
-        #expect(type == .window)
+        let type = zen.getWindowType(axApp: AXUIElement(), .zenBrowser, .regular, try await getWindowLevel(forNativeId: 28122, .cancellable))
+        #expect(type == .succ(.window))
         let session = WindowManagerSession(
             windows: "28122\t1\tmacos_native_window_of_hidden_app\tfalse\n27918\t1\tv_tiles\tfalse",
             workspaces: "1\th_tiles", workspace: "1", focusedWindow: "27918")
-        let commands = session.restorationCommands(availableWindowIds: ["28122", "27918"])
+        let commands = session.restorationCommands(windowIds: ["28122": "28122", "27918": "27918"])
         #expect(commands.contains(["move-node-to-workspace", "--window-id", "28122", "1"]))
         #expect(commands.last == ["focus", "--window-id", "27918"])
         #expect(!commands.contains(["focus", "--window-id", "28122"]))
@@ -38,7 +38,7 @@ struct HiddenWindowHandoffTest {
     @Test func hiddenDialogSubroleIsStillManagedWithoutPretendingItIsStandard() async throws {
         ReplayServer.reset([ReplayWindow(id: 12, pid: 7, layer: 0, onScreen: false)])
         let hidden = window(12, subrole: kAXDialogSubrole)
-        #expect(hidden.getWindowType(axApp: AXUIElement(), .zenBrowser, .regular, try await getWindowLevel(for: 12, .cancellable)) == .dialog)
+        #expect(hidden.getWindowType(axApp: AXUIElement(), .zenBrowser, .regular, try await getWindowLevel(forNativeId: 12, .cancellable)) == .succ(.dialog))
     }
 
     @Test func coldCacheDiscoversHiddenAndVisibleWindowsTogether() async throws {
@@ -46,8 +46,8 @@ struct HiddenWindowHandoffTest {
             ReplayWindow(id: 10, pid: 7, layer: 0, onScreen: true),
             ReplayWindow(id: 11, pid: 7, layer: 0, onScreen: false),
         ])
-        #expect(try await getWindowLevel(for: 10, .cancellable) == .normalWindow)
-        #expect(try await getWindowLevel(for: 11, .cancellable) == .normalWindow)
+        #expect(try await getWindowLevel(forNativeId: 10, .cancellable) == .normalWindow)
+        #expect(try await getWindowLevel(forNativeId: 11, .cancellable) == .normalWindow)
         #expect(ReplayServer.queries.count == 1)
     }
 
@@ -87,7 +87,7 @@ struct HiddenWindowHandoffTest {
         #expect(await eventually { refreshA.isDone && refreshB.isDone })
         let level = try refreshB.level()
         #expect(level == .normalWindow)
-        #expect(window(11).getWindowType(axApp: AXUIElement(), .chrome, .regular, level) == .window)
+        #expect(window(11).getWindowType(axApp: AXUIElement(), .chrome, .regular, level) == .succ(.window))
         #expect(ReplayServer.queries.count == 2)
     }
 
@@ -150,19 +150,19 @@ struct HiddenWindowHandoffTest {
     // A failed WindowServer read must not discard levels that are already known.
     @Test func failedReadKeepsKnownLevels() async throws {
         ReplayServer.reset([ReplayWindow(id: 10, pid: 7, layer: 0, onScreen: true)])
-        #expect(try await getWindowLevel(for: 10, .cancellable) == .normalWindow)
+        #expect(try await getWindowLevel(forNativeId: 10, .cancellable) == .normalWindow)
         ReplayServer.available = false
-        #expect(try await getWindowLevel(for: 11, .cancellable) == nil)
+        #expect(try await getWindowLevel(forNativeId: 11, .cancellable) == nil)
         #expect(ReplayServer.queries.count == 2)
-        #expect(try await getWindowLevel(for: 10, .cancellable) == .normalWindow)
-        #expect(window(10).getWindowType(axApp: AXUIElement(), .chrome, .regular, try await getWindowLevel(for: 10, .cancellable)) == .window)
+        #expect(try await getWindowLevel(forNativeId: 10, .cancellable) == .normalWindow)
+        #expect(window(10).getWindowType(axApp: AXUIElement(), .chrome, .regular, try await getWindowLevel(forNativeId: 10, .cancellable)) == .succ(.window))
     }
 
     @Test func hiddenHighLayerWindowsRemainPopups() async throws {
         for layer in [3, 8, 25] {
             ReplayServer.reset([ReplayWindow(id: 12, pid: 7, layer: layer, onScreen: false)])
-            #expect(try await getWindowLevel(for: 12, .cancellable) == .new(windowLevel: layer))
-            #expect(window(12).getWindowType(axApp: AXUIElement(), .zenBrowser, .regular, try await getWindowLevel(for: 12, .cancellable)) == .popup)
+            #expect(try await getWindowLevel(forNativeId: 12, .cancellable) == .new(windowLevel: layer))
+            #expect(window(12).getWindowType(axApp: AXUIElement(), .zenBrowser, .regular, try await getWindowLevel(forNativeId: 12, .cancellable)) == .succ(.popup))
         }
     }
 
@@ -170,8 +170,8 @@ struct HiddenWindowHandoffTest {
         for available in [false, true] {
             ReplayServer.reset([])
             ReplayServer.available = available
-            #expect(try await getWindowLevel(for: 12, .cancellable) == nil)
-            #expect(window(12).getWindowType(axApp: AXUIElement(), .zenBrowser, .regular, try await getWindowLevel(for: 12, .cancellable)) == .popup)
+            #expect(try await getWindowLevel(forNativeId: 12, .cancellable) == nil)
+            #expect(window(12).getWindowType(axApp: AXUIElement(), .zenBrowser, .regular, try await getWindowLevel(forNativeId: 12, .cancellable)) == .succ(.popup))
         }
     }
 
@@ -182,14 +182,14 @@ struct HiddenWindowHandoffTest {
         tooltip.set(Ax.titleAttr, "Hover tooltip")
         tooltip.set(Ax.isFocused, false)
         tooltip.set(Ax.isMainAttr, false)
-        #expect(tooltip.getWindowType(axApp: AXUIElement(), .zenBrowser, .regular, try await getWindowLevel(for: 12, .cancellable)) == .popup)
+        #expect(tooltip.getWindowType(axApp: AXUIElement(), .zenBrowser, .regular, try await getWindowLevel(forNativeId: 12, .cancellable)) == .succ(.popup))
     }
 
     @Test func discoveryDoesNotDependOnWhichNativeSpaceIsVisible() async throws {
         for onScreen in [true, false] {
             ReplayServer.reset([ReplayWindow(id: 12, pid: 7, layer: 0, onScreen: onScreen)])
             for app: KnownBundleId in [.zenBrowser, .mozillaFirefox, .mozillaFirefoxDeveloperEdition, .mozillaFirefoxNightly, .chrome] {
-                #expect(window(12).getWindowType(axApp: AXUIElement(), app, .regular, try await getWindowLevel(for: 12, .cancellable)) == .window)
+                #expect(window(12).getWindowType(axApp: AXUIElement(), app, .regular, try await getWindowLevel(forNativeId: 12, .cancellable)) == .succ(.window))
             }
         }
     }
@@ -221,7 +221,7 @@ struct HiddenWindowHandoffTest {
     init(_ windowId: UInt32, _ cm: CancellationMode) {
         task = Task { @MainActor in
             isWaiting = true
-            do { outcome = .success(try await getWindowLevel(for: windowId, cm)) } catch { outcome = .failure(error) }
+            do { outcome = .success(try await getWindowLevel(forNativeId: windowId, cm)) } catch { outcome = .failure(error) }
         }
     }
 

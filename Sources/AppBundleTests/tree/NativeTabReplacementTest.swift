@@ -151,15 +151,15 @@ struct NativeTabReplacementTest {
         let move = parseCommand("move-node-to-workspace --focus-follows-window native-tabs-b").cmdOrDie
         #expect(await move.run(.defaultEnv, .emptyStdin).exitCode.rawValue == 0)
         let parent = first.parent!
-        let firstIndex = first.ownIndex
+        let firstIndex = first.ownIndex(in: .all)
         let nextTab = TestWindow.new(id: 2, parent: Workspace.get(byName: "native-tabs-a").rootTilingContainer)
 
         transferNativeTabState(from: first, to: nextTab)
         _ = nextTab.focusWindow()
 
-        #expect(focus.workspace.name == "native-tabs-b")
+        #expect(globalFocus.workspace.name == "native-tabs-b")
         #expect(nextTab.parent === parent)
-        #expect(nextTab.ownIndex == firstIndex)
+        #expect(nextTab.ownIndex(in: .all) == firstIndex)
         #expect(parent.children.count == 1)
         #expect(!first.isBound)
     }
@@ -175,7 +175,7 @@ struct NativeTabReplacementTest {
         first.lastFloatingSize = CGSize(width: 400, height: 300)
         first.lastAppliedLayoutPhysicalRect = CGRect(x: 10, y: 20, width: 800, height: 600).toRect()
         transferNativeTabState(from: first, to: next)
-        #expect(next.ownIndex == 1)
+        #expect(next.ownIndex(in: .all) == 1)
         #expect(next.getWeight(parent.orientation) == 3)
         #expect(next.isFullscreen && next.noOuterGapsInFullscreen)
         #expect(next.lastFloatingSize == CGSize(width: 400, height: 300))
@@ -208,8 +208,8 @@ struct NativeTabReplacementTest {
         let next = TestWindow.new(id: 2, parent: Workspace.get(byName: "staging").rootTilingContainer)
         transferNativeTabState(from: first, to: next)
         await checkOnFocusChangedCallbacks_nonCancellable()
-        #expect(focus.windowOrNil === next)
-        #expect(focus.workspace.name == "native-tab-focus")
+        #expect(globalFocus.windowOrNil === next)
+        #expect(globalFocus.workspace.name == "native-tab-focus")
         #expect(prevFocus?.windowOrNil === other)
     }
 }

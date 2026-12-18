@@ -21,7 +21,7 @@ extension OfflineWindowDiscoveryTests {
     func installReadGate(_ operation: Operation, entered: ReplayGate, resume: ReplayGate) {
         switch operation {
             case .tiling: Simulation.awaitSize = { entered.open(); await resume.wait(); return CGSize(width: 777, height: 888) }
-            case .relayout: Simulation.awaitType = { entered.open(); await resume.wait(); return .window }
+            case .relayout: Simulation.awaitType = { entered.open(); await resume.wait(); return .succ(.window) }
             case .fullscreen: Simulation.awaitFullscreen = { entered.open(); await resume.wait(); return false }
             case .minimize: Simulation.awaitMinimized = { entered.open(); await resume.wait(); return false }
             case .close: Simulation.awaitWindowCount = { entered.open(); await resume.wait(); return 1 }
@@ -172,7 +172,7 @@ extension OfflineWindowDiscoveryTests {
         }
         Simulation.awaitCenter = { w in
             if w === other { entered.open(); await resume.wait() }
-            return CGPoint(x: Double(w.windowId), y: 0)
+            return Point(x: Double(w.windowId.rawId), y: 0)
         }
         await WindowDiscoveryInitialization.run(for: window) {
             await WindowRestorationMutation.$isAutomaticDiscovery.withValue(true) {
@@ -202,7 +202,7 @@ extension OfflineWindowDiscoveryTests {
         }
         Simulation.awaitCenter = { w in
             if w === other { entered.open(); await resume.wait() }
-            return CGPoint(x: Double(w.windowId), y: 0)
+            return Point(x: Double(w.windowId.rawId), y: 0)
         }
         await WindowDiscoveryInitialization.run(for: window) {
             await WindowRestorationMutation.$isAutomaticDiscovery.withValue(true) {
@@ -243,33 +243,29 @@ extension OfflineWindowDiscoveryTests {
         #expect(other.isFloating)
     }
 
-    @Test func floatingFocusRechecksAfterTheTargetCenterRead() async {
+    // Upstream 75b4af97 and 8b7447e5: the tiling target's position comes from its last
+    // layout, after every floating window was read. No read of the target can suspend.
+    @Test func floatingFocusTakesTheTargetPositionFromTheLastLayoutWithoutARead() async {
         let (app, window, _) = DeferredRestorationAdapterTest().setup()
         let workspace = Workspace.get(byName: "before")
         window.bindAsFloatingWindow(to: workspace)
         let tiled = MacWindow(44, app: app); MacWindow.allWindowsMap[44] = tiled
         tiled.parent = workspace.rootTilingContainer
+        tiled.lastAppliedLayoutVirtualRect = ReplayRect(center: Point(x: 10, y: 0))
         Simulation.geometryTarget = tiled
-        let entered = ReplayGate(), resume = ReplayGate()
-        let input = Task { @MainActor in
-            await entered.wait()
-            _ = await Shell<any Command>.cmd(ReplayMoveCommand(window: window,
-                workspace: Workspace.get(byName: "user"))).run(CmdEnv(), CmdIo())
-            resume.open()
-        }
-        Simulation.awaitCenter = { w in
-            if w === tiled { entered.open(); await resume.wait() }
-            return CGPoint(x: Double(w.windowId), y: 0)
-        }
+        var read: [OpaqueWindowId] = []
+        Simulation.awaitCenter = { w in read.append(w.windowId); return Point(x: 42, y: 0) }
         await WindowDiscoveryInitialization.run(for: window) {
             await WindowRestorationMutation.$isAutomaticDiscovery.withValue(true) {
                 let temporary = await makeFloatingWindowsSeenAsTiling(workspace: workspace)
-                #expect(temporary.isEmpty)
+                #expect(temporary.count == 1)
+                #expect(temporary.first?.tilingParent === workspace.rootTilingContainer)
+                #expect(temporary.first?.index == 1) // After the target: its center is left of the window's.
+                restoreFloatingWindows(floatingWindows: temporary, workspace: workspace)
             }
         }
-        await input.value
-        #expect(window.isFloating && window.nodeWorkspace?.name == "user")
-        #expect(Simulation.unbinds.isEmpty)
+        #expect(read == [42])
+        #expect(window.isFloating && window.nodeWorkspace === workspace)
     }
 
     @Test func floatingFocusStillPreparesAndRestoresValidWindows() async {
@@ -289,12 +285,15 @@ extension OfflineWindowDiscoveryTests {
         #expect(window.nodeWorkspace === workspace && other.nodeWorkspace === workspace)
     }
 
-    @Test func floatingFocusDoesNotFollowAGeometryTargetMovedDuringItsRead() async {
+    // The target search runs on the tree after every read, so a target that a user moved
+    // away during a read is not followed. The window falls back to the workspace root.
+    @Test func floatingFocusDoesNotFollowAGeometryTargetMovedDuringARead() async {
         let (app, window, _) = DeferredRestorationAdapterTest().setup()
         let workspace = Workspace.get(byName: "before")
         window.bindAsFloatingWindow(to: workspace)
         let tiled = MacWindow(44, app: app); MacWindow.allWindowsMap[44] = tiled
         tiled.parent = workspace.rootTilingContainer; Simulation.geometryTarget = tiled
+        tiled.lastAppliedLayoutVirtualRect = ReplayRect(center: Point(x: 10, y: 0))
         let entered = ReplayGate(), resume = ReplayGate()
         let input = Task { @MainActor in
             await entered.wait()
@@ -303,28 +302,34 @@ extension OfflineWindowDiscoveryTests {
             resume.open()
         }
         Simulation.awaitCenter = { w in
-            if w === tiled { entered.open(); await resume.wait() }
-            return CGPoint(x: Double(w.windowId), y: 0)
+            if w === window { entered.open(); await resume.wait() }
+            return Point(x: Double(w.windowId.rawId), y: 0)
         }
         await WindowDiscoveryInitialization.run(for: window) {
             await WindowRestorationMutation.$isAutomaticDiscovery.withValue(true) {
                 let temporary = await makeFloatingWindowsSeenAsTiling(workspace: workspace)
-                #expect(temporary.isEmpty)
+                #expect(temporary.count == 1)
+                #expect(temporary.first?.tilingParent === workspace.rootTilingContainer)
+                #expect(temporary.first?.index == 0)
+                #expect(window.parent !== tiled.parent)
+                restoreFloatingWindows(floatingWindows: temporary, workspace: workspace)
             }
         }
         await input.value
         #expect(window.isFloating && window.nodeWorkspace === workspace)
         #expect(tiled.nodeWorkspace?.name == "user")
-        #expect(Simulation.unbinds.isEmpty)
     }
 
-    @Test func floatingFocusRejectsADestinationDetachedDuringALaterRead() async {
+    // A container that a read replaced is never a destination: the targets are found
+    // on the current tree after the last read.
+    @Test func floatingFocusNeverBindsIntoAContainerDetachedDuringARead() async {
         let (app, window, _) = DeferredRestorationAdapterTest().setup()
         let workspace = Workspace.get(byName: "before")
         let other = MacWindow(43, app: app); MacWindow.allWindowsMap[43] = other
         let tiled = MacWindow(44, app: app); MacWindow.allWindowsMap[44] = tiled
         window.bindAsFloatingWindow(to: workspace); other.bindAsFloatingWindow(to: workspace)
         tiled.parent = workspace.rootTilingContainer; Simulation.geometryTarget = tiled
+        tiled.lastAppliedLayoutVirtualRect = ReplayRect(center: Point(x: 10, y: 0))
         let oldParent = workspace.rootTilingContainer
         Simulation.awaitCenter = { w in
             if w === other {
@@ -332,18 +337,18 @@ extension OfflineWindowDiscoveryTests {
                 workspace.rootTilingContainer = ReplayParent(workspace, floating: false)
                 tiled.parent = workspace.rootTilingContainer
             }
-            return CGPoint(x: Double(w.windowId), y: 0)
+            return Point(x: Double(w.windowId.rawId), y: 0)
         }
         await WindowDiscoveryInitialization.run(for: window) {
             await WindowRestorationMutation.$isAutomaticDiscovery.withValue(true) {
                 let temporary = await makeFloatingWindowsSeenAsTiling(workspace: workspace)
-                #expect(temporary.count == 1)
+                #expect(temporary.count == 2)
+                #expect(temporary.allSatisfy { $0.tilingParent === workspace.rootTilingContainer && $0.tilingParent !== oldParent })
                 restoreFloatingWindows(floatingWindows: temporary, workspace: workspace)
             }
         }
         #expect(window.isFloating && other.isFloating)
         #expect(window.nodeWorkspace === workspace && other.nodeWorkspace === workspace)
-        #expect(!Simulation.unbinds.contains(42))
     }
 
     @Test(arguments: [Operation.tiling, .close])
@@ -386,14 +391,14 @@ extension OfflineWindowDiscoveryTests {
     let workspace: Workspace
     var shouldResetClosedWindowsCache: Bool { true }
     func run(_ env: CmdEnv, _ io: CmdIo) async -> BinaryExitCode {
-        do { try await window.relayoutWindow(on: workspace, .nonCancellable); return .succ }
+        do { _ = try await window.relayoutWindow(on: workspace, .nonCancellable); return .succ }
         catch { return .fail }
     }
 }
 
 @MainActor struct ReplayRetargetCommand: Command {
     let command: any Command
-    let id: UInt32
+    let id: OpaqueWindowId
     var shouldResetClosedWindowsCache: Bool { command.shouldResetClosedWindowsCache }
     func run(_ env: CmdEnv, _ io: CmdIo) async -> BinaryExitCode { await command.run(env.withWindowId(id), io) }
 }

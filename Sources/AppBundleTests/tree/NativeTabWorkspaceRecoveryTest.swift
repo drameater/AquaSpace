@@ -24,7 +24,7 @@ struct NativeTabWorkspaceRecoveryTest {
         #expect(source.getWeight(workspace.rootTilingContainer.orientation) == 3)
         #expect(detached.isFullscreen && detached.noOuterGapsInFullscreen)
         #expect(detached.lastFloatingSize == CGSize(width: 900, height: 700))
-        #expect(focus.windowOrNil === focused)
+        #expect(globalFocus.windowOrNil === focused)
     }
 
     @Test func alreadyRegisteredFloatingSplitKeepsSizeAndDoesNotRebindOnRetry() {
@@ -40,9 +40,9 @@ struct NativeTabWorkspaceRecoveryTest {
         #expect(detached.lastFloatingSize == CGSize(width: 900, height: 700))
         // An acknowledged/retried inheritance must not reorder an established slot.
         TestWindow.new(id: 4, parent: workspace.floatingWindowsContainer)
-        let index = detached.ownIndex
+        let index = detached.ownIndex(in: .all)
         inheritNativeTabWorkspace(detached, on: workspace)
-        #expect(detached.ownIndex == index)
+        #expect(detached.ownIndex(in: .all) == index)
         #expect(workspace.floatingWindowsContainer.children.count == 3)
     }
 }

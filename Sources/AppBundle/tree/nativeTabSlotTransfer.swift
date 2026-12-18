@@ -20,7 +20,7 @@ func transferNativeTabState(from previous: Window, to current: Window) {
 
 @MainActor
 func absorbNativeTabState(from previous: Window, into current: Window) {
-    if focus.windowOrNil === previous { _ = current.focusWindow() }
+    if globalFocus.windowOrNil === previous { _ = current.focusWindow() }
     replaceNativeTabFocusId(previous.windowId, current.windowId)
     previous.unbindFromParent()
 }

@@ -177,7 +177,7 @@ extension OfflineWindowDiscoveryTests {
         }
         Simulation.awaitCenter = { window in
             if window === other { entered.open(); await resume.wait() }
-            return CGPoint(x: Double(window.windowId), y: 0)
+            return Point(x: Double(window.windowId.rawId), y: 0)
         }
         let probe: Shell<any Command> = .cmd(ReplayAwaitCommand {
             let temporary = await makeFloatingWindowsSeenAsTiling(workspace: workspace)
@@ -226,7 +226,7 @@ extension OfflineWindowDiscoveryTests {
 
     @Test func bulkCloseStopsBeforeItsNextNestedEffect() async {
         let (app, detected, _) = DeferredRestorationAdapterTest().setup()
-        for id: UInt32 in [43, 44] { MacWindow.allWindowsMap[id] = MacWindow(id, app: app) }
+        for id: OpaqueWindowId in [43, 44] { MacWindow.allWindowsMap[id] = MacWindow(id, app: app) }
         let targets = detected.nodeWorkspace!.allLeafWindowsRecursive.filter { $0 !== detected }
         let victim = targets[0], untouched = targets[1]
         let entered = ReplayGate(), resume = ReplayGate()
@@ -247,7 +247,7 @@ extension OfflineWindowDiscoveryTests {
 
     @Test func bulkCloseProtectsLaterVictimsBeforeTheFirstAwait() async {
         let (app, detected, _) = DeferredRestorationAdapterTest().setup()
-        for id: UInt32 in [43, 44] { MacWindow.allWindowsMap[id] = MacWindow(id, app: app) }
+        for id: OpaqueWindowId in [43, 44] { MacWindow.allWindowsMap[id] = MacWindow(id, app: app) }
         let targets = detected.nodeWorkspace!.allLeafWindowsRecursive.filter { $0 !== detected }
         let later = targets[1]
         let entered = ReplayGate(), resume = ReplayGate()
@@ -327,7 +327,7 @@ extension OfflineWindowDiscoveryTests {
 
     @Test func validBulkCloseContinuesAfterItsOwnCompletedRemovals() async {
         let (app, detected, _) = DeferredRestorationAdapterTest().setup()
-        for id: UInt32 in [43, 44] { MacWindow.allWindowsMap[id] = MacWindow(id, app: app) }
+        for id: OpaqueWindowId in [43, 44] { MacWindow.allWindowsMap[id] = MacWindow(id, app: app) }
         var reached = 0
         Simulation.callbacks = [WindowDetectedCallback(match: { _ in true }, run: .seq([
             .cmd(CloseAllWindowsButCurrentCommand(args: CloseAllWindowsButCurrentCmdArgs(closeArgs: CloseCmdArgs(quitIfLastWindow: false)))),
@@ -341,7 +341,7 @@ extension OfflineWindowDiscoveryTests {
     @Test func successfulAppTerminationAcknowledgesAllItsRemovedVictims() async {
         let (_, detected, _) = DeferredRestorationAdapterTest().setup()
         let app = ReplayAquaApp(); app.nsApp.processIdentifier = 10
-        for id: UInt32 in [43, 44] { MacWindow.allWindowsMap[id] = MacWindow(id, app: app) }
+        for id: OpaqueWindowId in [43, 44] { MacWindow.allWindowsMap[id] = MacWindow(id, app: app) }
         Simulation.awaitWindowCount = { 1 }
         var reached = 0
         Simulation.callbacks = [WindowDetectedCallback(match: { _ in true }, run: .seq([

@@ -17,7 +17,7 @@ struct CloseAllWindowsButCurrentCommand: Command {
         let continuation = WindowCommandContinuation(focused)
         // Pin the entire accepted plan before the first native read. A later
         // victim's newer intent must stop even an earlier app-termination effect.
-        let victims = workspace.allLeafWindowsRecursive.filter { $0 != focused }.map {
+        let victims = workspace.allInhabitedLeafWindowsRecursive.filter { $0 != focused }.map {
             ($0, WindowCommandContinuation.beforeMutation($0))
         }
         for (window, planned) in victims {

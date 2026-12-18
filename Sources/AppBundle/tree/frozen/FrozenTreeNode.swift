@@ -8,6 +8,7 @@ enum FrozenTreeNode: Sendable {
 
 struct FrozenContainer: Sendable {
     let children: [FrozenTreeNode]
+    let childIndicesInMruOrder: [Int]
     let layout: Layout
     let orientation: Orientation
     let weight: CGFloat
@@ -18,6 +19,8 @@ struct FrozenContainer: Sendable {
                 case .window(let w): .window(FrozenWindow(w))
                 case .tilingContainer(let c): .container(FrozenContainer(c))
                 case .workspace,
+                     .monitor,
+                     .workspacesContainer,
                      .floatingWindowsContainer,
                      .macosMinimizedWindowsContainer,
                      .macosHiddenAppsWindowsContainer,
@@ -26,6 +29,7 @@ struct FrozenContainer: Sendable {
                     illegalChildParentRelation(child: $0, parent: container)
             }
         }
+        childIndicesInMruOrder = container._mruChildren.compactMap { container.children.firstIndex(of: $0) }
         layout = container.layout
         orientation = container.orientation
         weight = getWeightOrNil(container) ?? 1
@@ -33,7 +37,7 @@ struct FrozenContainer: Sendable {
 }
 
 struct FrozenWindow: Sendable {
-    let id: UInt32
+    let id: OpaqueWindowId
     let weight: CGFloat
 
     @MainActor init(_ window: Window) {

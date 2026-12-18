@@ -10,6 +10,7 @@ func checkCancellation(_ cm: CancellationMode = .cancellable) throws(Cancellatio
 func check(_ condition: Bool, _ message: @autoclosure () -> String = "") {
     if !condition { fatalError(message()) }
 }
+func die(_ message: String = "") -> Never { fatalError(message) }
 extension Optional {
     func orDie(_ message: String = "") -> Wrapped {
         guard let value = self else { fatalError("orDie: " + message) }

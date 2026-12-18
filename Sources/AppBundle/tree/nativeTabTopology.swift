@@ -46,7 +46,7 @@ func nativeTabTopology(
     // Detaching from a two-tab group removes its bar. The remaining NSWindow
     // keeps the group's former frame; the detached NSWindow gets a new frame.
     for (oldId, old) in previous where old.snapshot.tabCount == 2 && result.continuations[oldId] == nil {
-        guard old.window.map({ $0.containingWindowId() == nil }) != true else { continue }
+        guard old.window.map(nativeTabElementIsGone) != true else { continue }
         let remaining = current.filter { id, candidate in
             id != oldId && previous[id] == nil && !independentWindowIds.contains(id) && candidate.tabBar == nil &&
                 !candidate.snapshot.isNewWindow && !candidate.snapshot.isRecentWindowCreation &&
@@ -87,13 +87,13 @@ func nativeTabTopology(
         guard growth > 0 else { continue }
         var candidates: [UInt32: Int] = [:]
         for (oldId, old) in previous where oldId != ownerId && (!exposed.contains(oldId) || oldId == newId) {
-            guard old.window.map({ $0.containingWindowId() == nil }) != true else { continue }
+            guard old.window.map(nativeTabElementIsGone) != true else { continue }
             let sourceFrame = (refreshed[oldId] ?? old).snapshot.frame
             // AppKit resizes an incoming tab to its destination but can retain its
             // offscreen origin until selected. A destroyed source bar plus exact
             // tab-count accounting identifies this cross-workspace merge. For a
             // bare source, also exclude concurrent NSWindow creation.
-            let lostBar = old.tabBar.map { $0.containingWindowId() == nil } == true
+            let lostBar = old.tabBar.map(nativeTabElementIsGone) == true
             let sameSize = sourceFrame.flatMap { a in destination.snapshot.frame.map { b in
                 a.width > 0 && a.height > 0 && abs(a.width - b.width) <= 1 && abs(a.height - b.height) <= 1
             } } == true

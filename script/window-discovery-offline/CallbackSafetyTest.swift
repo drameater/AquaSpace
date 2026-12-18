@@ -27,12 +27,15 @@ extension OfflineWindowDiscoveryTests {
         let (app, window, _) = DeferredRestorationAdapterTest().setup()
         Simulation.normalizeOrientation = true
         let root = window.parent!
-        let child = ReplayParent(root.workspace, floating: false); child.parent = root
+        // A normalized tree: a nested container has the opposite orientation of its parent.
+        let child = ReplayParent(root.workspace, floating: false); child.parent = root; child._orientation = .v
         let other = MacWindow(43, app: app); MacWindow.allWindowsMap[43] = other; other.parent = child
         let entered = ReplayGate(), resume = ReplayGate()
         let input = Task { @MainActor in
             await entered.wait()
-            _ = await Shell<any Command>.cmd(LayoutCommand(args: LayoutCmdArgs(rawArgs: [], toggleBetween: [.vertical])))
+            // Upstream v0.22 flips every ancestor (TilingContainer.changeOrientation), so the
+            // user's change in the child also changes the root of the detected window.
+            _ = await Shell<any Command>.cmd(LayoutCommand(args: LayoutCmdArgs(rawArgs: [], toggleBetween: [.horizontal])))
                 .run(CmdEnv(windowId: 43), CmdIo())
             resume.open()
         }
@@ -40,9 +43,9 @@ extension OfflineWindowDiscoveryTests {
             run: .cmd(LayoutCommand(args: LayoutCmdArgs(rawArgs: [], toggleBetween: [.v_accordion]))))]
         await runOnWindowDetected(ifConventional: window)
         await input.value
-        #expect(root.orientation == .h)
+        #expect(root.orientation == .v)
         #expect(root.layout == .tiles)
-        #expect(child.orientation == .v)
+        #expect(child.orientation == .h)
     }
 
     enum FocusChoice: CaseIterable, Sendable { case window, workspace, sameWindow, externalWindow, externalWorkspace }

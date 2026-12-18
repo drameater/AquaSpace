@@ -383,6 +383,20 @@ extension OfflineWindowDiscoveryTests {
         #expect(ReplayCoordinator.pendingRestoration.assignments.isEmpty)
     }
 
+    // An exported session names each window by its macOS window ID, not by the model ID,
+    // so the next manager can map it to its own ID (dev-docs/upstream-sync.md).
+    @Test func exportNamesWindowsByTheirMacosWindowId() async throws {
+        let (_, window, _) = setup()
+        window.nativeIdForTest = 777
+        Simulation.owners = [777: [9]]
+        ReplayCoordinator.pendingRestoration = PendingWindowRestoration(windows: [], owners: [:])
+        focus.windowOrNil = window
+        let exported = try await ReplayCoordinator.captureCurrentModel()
+        #expect(exported.windows.map { $0[0] } == ["777"])
+        #expect(exported.focusedWindow == "777")
+        #expect(exported.owners.map { Array($0.keys) } == ["777"])
+    }
+
     @Test func exportCannotLaunderRememberedRootReplacementThroughRestart() async throws {
         let (app, _, root) = setup()
         root.attributes["windowType"] = AxUiElementWindowType.popup

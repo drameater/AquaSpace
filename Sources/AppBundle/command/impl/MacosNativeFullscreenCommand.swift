@@ -52,7 +52,7 @@ struct MacosNativeFullscreenCommand: Command {
                     }
                 default:
                     do {
-                        try await window.relayoutWindow(on: workspace, .nonCancellable)
+                        _ = try await window.relayoutWindow(on: workspace, .nonCancellable)
                     } catch {
                         return .fail(io.err(bugPrompt()))
                     }

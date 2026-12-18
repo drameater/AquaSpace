@@ -13,7 +13,7 @@ private final class Replay {
         let root = windows[id] ?? AXUIElement(owner: id)
         root.set(Ax.roleAttr, kAXWindowRole)
         root.set(Ax.subroleAttr, kAXStandardWindowSubrole)
-        root.set(Ax.topLeftCornerAttr, CGPoint(x: x, y: 20))
+        root.set(Ax.topLeftCornerAttr, Point(x: x, y: 20))
         root.set(Ax.sizeAttr, CGSize(width: width, height: 600))
         if let count, let bar {
             bar.owner = id

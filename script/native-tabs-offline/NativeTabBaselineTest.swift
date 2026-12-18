@@ -11,7 +11,7 @@ struct NativeTabBaselineTest {
         let root = AXUIElement(owner: id)
         root.set(Ax.roleAttr, kAXWindowRole)
         root.set(Ax.subroleAttr, kAXStandardWindowSubrole)
-        root.set(Ax.topLeftCornerAttr, CGPoint(x: 10, y: 20))
+        root.set(Ax.topLeftCornerAttr, Point(x: 10, y: 20))
         root.set(Ax.sizeAttr, CGSize(width: 800, height: 600))
         root.set(Ax.childrenAttr, [AXUIElement]())
         return (windowId: id, ax: root)

@@ -110,6 +110,62 @@ extension OfflineWindowDiscoveryTests {
         let update = try await aqua.refreshAndGetAliveWindowIds(frontmostAppBundleId: nil, windowServerIds: [29598])
         #expect(update.aliveWindowIds.isEmpty)
     }
+    // Upstream v0.22 maps opaque window IDs to macOS window IDs only when its experimental
+    // native tabs are on. AquaSpace keeps them off: the production refresh reports every
+    // window under the opaque ID that equals its macOS window ID.
+    @Test func upstreamOpaqueIdMappingStaysOff() async throws {
+        let fixture = capturedFixtures[0]
+        let roots = fixture.roots(), aqua = ReplayAquaApp()
+        aqua.axApp.threadGuarded.set(Ax.windowsAttr, fixture.exposed.map { (windowId: $0, ax: roots[$0]!) })
+        let update = try await aqua.refreshAndGetAliveWindowIds(frontmostAppBundleId: nil, windowServerIds: Set(roots.keys))
+        let windows = try #require(update.windows.valueOrNilIfTimeout)
+        #expect(Set(windows.keys.map(\.rawId)) == Set(fixture.exposed.map(UInt64.init)))
+        #expect(windows.values.allSatisfy { $0 == .alive })
+        for id in fixture.exposed {
+            #expect(aqua.opaqueWindowId(of: id) == OpaqueWindowId(UInt64(id)))
+            #expect(aqua.nativeWindowId(of: OpaqueWindowId(UInt64(id))) == id)
+        }
+    }
+
+    // Upstream's swap heuristic maps a window that left AXWindows to one that joined it in
+    // the same refresh. It must not run: a one-out, one-in change keeps both macOS IDs, and
+    // only AquaSpace's detector may report a tab switch (here it has no tab bar to match).
+    @Test func upstreamSwapHeuristicDoesNotRun() async throws {
+        let aqua = ReplayAquaApp()
+        let first = AXUIElement(owner: 501), second = AXUIElement(owner: 502)
+        for root in [first, second] {
+            root.set(Ax.roleAttr, kAXWindowRole); root.set(Ax.subroleAttr, kAXStandardWindowSubrole)
+            root.set(Ax.childrenAttr, [AXUIElement]())
+        }
+        aqua.axApp.threadGuarded.set(Ax.windowsAttr, [(windowId: UInt32(501), ax: first)])
+        _ = try await aqua.refreshAndGetAliveWindowIds(frontmostAppBundleId: nil, windowServerIds: [501, 502])
+        aqua.axApp.threadGuarded.set(Ax.windowsAttr, [(windowId: UInt32(502), ax: second)])
+        let update = try await aqua.refreshAndGetAliveWindowIds(frontmostAppBundleId: nil, windowServerIds: [501, 502])
+        #expect(Set(update.aliveWindowIds) == [501, 502])
+        #expect(aqua.opaqueWindowId(of: 502) == OpaqueWindowId(502))
+        #expect(aqua.nativeWindowId(of: OpaqueWindowId(501)) == 501)
+        #expect(update.nativeTabUpdate.replacements.isEmpty)
+    }
+
+    // A session row names a window by its macOS window ID. Startup restoration sends the
+    // model's ID to the local commands, so it works also when the two IDs differ.
+    @Test func startupRestorationMapsMacosWindowIdsToModelIds() async {
+        ReplayHandoff.commands = []
+        ReplayHandoff.onCommand = nil
+        let window = MacWindow(42, app: ReplayAquaApp()); window.nativeIdForTest = 777
+        MacWindow.allWindowsMap = [42: window]
+        ReplayHandoff.startupSession = WindowManagerSession(windows: "777\tsaved\tfloating\ttrue\n42\tother\th_tiles\tfalse",
+            workspaces: "", workspace: "saved", focusedWindow: "777")
+        await ReplayHandoff.restoreStartupSession()
+        #expect(ReplayHandoff.commands == [
+            ["move-node-to-workspace", "--window-id", "42", "saved"],
+            ["layout", "--window-id", "42", "floating"],
+            ["fullscreen", "on", "--window-id", "42"],
+            ["workspace", "saved"],
+            ["focus", "--window-id", "42"],
+        ])
+    }
+
     @Test func handoffRetainsIdentityBackedUndiscoveredAssignments() async {
         let missing: [UInt32] = [30583, 29724, 30197, 29754, 29598, 30290, 30682]
         let lines = missing.map { "\($0)\t1\th_tiles\tfalse" }.joined(separator: "\n")
@@ -125,7 +181,7 @@ extension OfflineWindowDiscoveryTests {
         #expect(Set(ReplayHandoff.pendingRestoration.assignments.keys) == Set(missing))
         #expect(!ReplayHandoff.commands.contains { $0.first == "move-node-to-workspace" })
         let issued = ReplayHandoff.commands
-        for id in missing { MacWindow.allWindowsMap[id] = MacWindow(id, app: ReplayAquaApp()) }
+        for id in missing { MacWindow.allWindowsMap[OpaqueWindowId(UInt64(id))] = MacWindow(OpaqueWindowId(UInt64(id)), app: ReplayAquaApp()) }
         await ReplayHandoff.restoreStartupSession()
         #expect(ReplayHandoff.commands == issued)
     }

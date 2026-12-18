@@ -29,7 +29,7 @@ from aquaspace_update import BUILD_LOCK_NAME, ExchangeUnsupported, exchange_path
 
 ROOT = Path(__file__).resolve().parents[1]
 # Used only when no upstream release tag (v<major>.<minor>.<patch>...) is reachable from HEAD.
-FALLBACK_BASE_VERSION = "0.21.3"
+FALLBACK_BASE_VERSION = "0.22.2"
 BUNDLE_ID = "local.aquaspace"
 # SwiftPM products keep upstream's names; the bundle gives them AquaSpace's names.
 APP_PRODUCT, CLI_PRODUCT = "AeroSpaceApp", "aerospace"
@@ -40,16 +40,20 @@ LEGACY_CLI_TARGET = "../MacOS/" + CLI_EXECUTABLE
 INFO_TEMPLATE = "script/aquaspace-Info.plist"
 ICON_SOURCE = "resources/Assets.xcassets/AppIcon.appiconset/icon.png"
 DEFAULT_CONFIG = "docs/config-examples/default-config.toml"
+# Upstream's toolchain settings. The builder reads MACOS_MIN_DEPLOYMENT_TARGET from it.
+VERSIONS_FILE = "versions.sh"
 # Every input that reaches the bundle. A change to one of them marks the version dirty.
-BUILD_INPUTS = ("Package.swift", "Package.resolved", "Sources", INFO_TEMPLATE, ICON_SOURCE, DEFAULT_CONFIG)
+BUILD_INPUTS = ("Package.swift", "Package.resolved", "Sources", VERSIONS_FILE, INFO_TEMPLATE, ICON_SOURCE, DEFAULT_CONFIG)
+# Sources/Common/buildInfo.swift reads the version and Git hash from this Mach-O section (upstream 78346bcd).
+BUILD_INFO_SECTION = ("__TEXT", "__aero_build")
 REQUIRED_TOOLS = ("swift", "git", "/usr/bin/sips", "/usr/bin/iconutil", "/usr/bin/lipo", "/usr/bin/codesign")
 ICON_SIZES = (16, 32, 128, 256, 512)
 # Each Finder icon size at 1x and 2x, with its edge length in pixels.
 ICONSET_MEMBERS = {f"icon_{points}x{points}{suffix}.png": points * scale
                    for points in ICON_SIZES for scale, suffix in ((1, ""), (2, "@2x"))}
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-# --version is written into Swift source and Info.plist. These characters need no
-# escape in a Swift or JSON string literal, a plist, or a file name.
+# --version is written into the build-info section and Info.plist. These characters need no
+# escape in a JSON string literal, a plist, a file name, or a line of the build-info file.
 VERSION_PATTERN = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]{0,63}")
 # The installer requires build.json in a folder that has this lock file.
 LOCK_NAME = BUILD_LOCK_NAME
@@ -126,25 +130,28 @@ def derive_version(root, override=None, now=time.time):
     return BuildVersion(override or short, bundle, revision, dirty)
 
 
-# Old version mechanism: generated Swift files compiled into both binaries.
-# Upstream commit 78346bcd replaces them with a __TEXT,__aero_build Mach-O section
-# that Sources/Common/buildInfo.swift reads. Replace these two names and the
-# function below when the fork adopts that commit.
-LEGACY_GENERATED_SOURCES = ("versionGenerated.swift", "gitHashGenerated.swift")
+def write_build_info(path, version, revision, digest):
+    """Write the build-info file that the linker puts into both binaries; return the git hash in it.
 
-
-def write_legacy_version_sources(common, version, revision, digest):
-    """Write the generated version files into the staged Common module; return the git hash they embed."""
+    Sources/Common/buildInfo.swift reads three lines from the __TEXT,__aero_build section:
+    the version, the git hash and the short git hash (upstream commit 78346bcd).
+    """
     git_hash = revision + "-aquaspace-" + digest
-    generated = {"versionGenerated.swift": "public let aeroSpaceAppVersion = " + json.dumps(version) + "\n",
-                 "gitHashGenerated.swift": "public let gitHash = " + json.dumps(git_hash) + "\n" +
-                 "public let gitShortHash = " + json.dumps(revision[:8] + "-aqua-" + digest[:6]) + "\n"}
-    for name, text in generated.items():
-        path = common / name
-        # Unchanged files keep their timestamps, so incremental builds stay incremental.
-        if not path.exists() or path.read_text() != text:
-            path.write_text(text)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join((version, git_hash, revision[:8] + "-aqua-" + digest[:6])) + "\n")
     return git_hash
+
+
+def deployment_target(root):
+    """The minimum macOS major version from versions.sh, as upstream's build-release.sh exports it."""
+    try:
+        text = (root / VERSIONS_FILE).read_text()
+    except OSError as error:
+        raise BuildError(f"Cannot read {VERSIONS_FILE}: {error.strerror}") from error
+    match = re.search(r"^MACOS_MIN_DEPLOYMENT_TARGET=(\d+)\s*$", text, re.MULTILINE)
+    if not match:
+        raise BuildError(f"{VERSIONS_FILE} has no MACOS_MIN_DEPLOYMENT_TARGET=<major version> line.")
+    return match.group(1)
 
 
 def stage_sources(root, source):
@@ -157,16 +164,19 @@ def stage_sources(root, source):
         for old in (source / "Sources").rglob("*"):
             if old.is_file() and not (root / old.relative_to(source)).exists():
                 old.unlink()
-    shutil.copytree(root / "Sources", source / "Sources", dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns(*LEGACY_GENERATED_SOURCES))
+    shutil.copytree(root / "Sources", source / "Sources", dirs_exist_ok=True)
     manifest = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in (root / "Sources").rglob("*.swift") if "AppBundleTests" not in str(p)}
     digest = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()[:12]
     return manifest, digest
 
 
-def compile_products(source, scratch, sdk=None, jobs=2, sandbox=True):
-    """Compile the app and CLI in release configuration; return the binary directory."""
+def compile_products(source, scratch, build_info, macos_target, sdk=None, jobs=2, sandbox=True):
+    """Compile the app and CLI in release configuration; return the binary directory.
+
+    The linker embeds `build_info` as the __TEXT,__aero_build section of both binaries.
+    `macos_target` is the minimum macOS major version (SWIFTPM_MACOS_MIN_DEPLOYMENT_TARGET).
+    """
     # Only the pinned revisions. SwiftPM takes them from its local cache when it has them.
     flags = ["-c", "release", "--jobs", str(jobs), "--disable-automatic-resolution",
              "--package-path", source, "--scratch-path", scratch]
@@ -177,10 +187,19 @@ def compile_products(source, scratch, sdk=None, jobs=2, sandbox=True):
     env = dict(os.environ)
     env.setdefault("CLANG_MODULE_CACHE_PATH", str(Path(scratch) / "clang-cache"))
     env.setdefault("SWIFTPM_MODULECACHE_OVERRIDE", str(Path(scratch) / "swift-cache"))
+    # Without it, Package.swift targets the macOS version of the build machine.
+    env["SWIFTPM_MACOS_MIN_DEPLOYMENT_TARGET"] = str(macos_target)
+    section = ["-Xlinker", "-sectcreate", "-Xlinker", BUILD_INFO_SECTION[0],
+               "-Xlinker", BUILD_INFO_SECTION[1], "-Xlinker", build_info]
+    binaries = Path(run(["swift", "build", *flags, "--show-bin-path"], env=env).strip())
+    # SwiftPM does not see the build-info file as a link input. Remove the old binaries,
+    # so that a new version always reaches the linker.
+    for product in (APP_PRODUCT, CLI_PRODUCT):
+        (binaries / product).unlink(missing_ok=True)
     # Build the app and CLI in one graph; switching --product graphs can rebuild
     # shared dependencies unnecessarily with newer Swift package builders.
-    run(["swift", "build", *flags], env=env, capture=False)
-    return Path(run(["swift", "build", *flags, "--show-bin-path"], env=env).strip())
+    run(["swift", "build", *flags, *section], env=env, capture=False)
+    return binaries
 
 
 def info_plist(template, short_version, bundle_version):
@@ -404,12 +423,14 @@ def build(args, root):
 
 def build_locked(args, root, identity, keychain, source):
     version = derive_version(root, args.version)
+    macos_target = deployment_target(root)
     manifest, digest = stage_sources(root, source)
-    git_hash = write_legacy_version_sources(source / "Sources/Common", version.short, version.revision, digest)
+    build_info = source.parent / "build-info.txt"
+    git_hash = write_build_info(build_info, version.short, version.revision, digest)
     restore_stranded_build(args.output)
     for leftover in args.output.glob(".staging-*"):
         shutil.rmtree(leftover, ignore_errors=True)  # From an interrupted build; this build holds the lock.
-    binaries = compile_products(source, args.scratch_path, args.sdk, args.jobs, not args.disable_sandbox)
+    binaries = compile_products(source, args.scratch_path, build_info, macos_target, args.sdk, args.jobs, not args.disable_sandbox)
     work = Path(tempfile.mkdtemp(prefix=".staging-", dir=args.output))
     app = args.output / "AquaSpace.app"
     try:

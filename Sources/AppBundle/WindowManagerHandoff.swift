@@ -75,7 +75,7 @@ enum WindowManagerHandoff {
             }
             return
         }
-        startupSession = try await capture(remoteCommand)
+        startupSession = try await capture(remoteCommand, try await stockWindowIdQuery())
         // Revalidate kernel birth identity after the asynchronous session capture.
         guard Set(try WindowManagerProcesses.peers()) == Set(originals) else {
             throw WindowManagerAdmissionError.uncertainInventory
@@ -97,14 +97,20 @@ enum WindowManagerHandoff {
         startupSession = nil
         pendingRestoration = PendingWindowRestoration(windows: session.windows, owners: session.owners ?? [:], workspaces: session.workspaces)
         reconcilePendingRestoration()
-        let ids = Set(MacWindow.allWindows.filter { $0.discoveryInitialization?.isInProgress != true }
-            .map { String($0.windowId) })
+        // Session rows name windows by macOS window ID. Local commands take the model ID.
+        var commandIds: [String: String] = [:]
+        var nativeIdsByCommandId: [String: UInt32] = [:]
+        for window in MacWindow.allWindows where window.discoveryInitialization?.isInProgress != true {
+            guard let id = window.nativeWindowId else { continue }
+            commandIds[String(id)] = window.windowId.description
+            nativeIdsByCommandId[window.windowId.description] = id
+        }
         var failed: Set<UInt32> = []
-        for args in session.restorationCommands(availableWindowIds: ids) {
-            let id = args.firstIndex(of: "--window-id").flatMap { args.indices.contains($0 + 1) ? UInt32(args[$0 + 1]) : nil }
+        for args in session.restorationCommands(windowIds: commandIds) {
+            let id = args.firstIndex(of: "--window-id").flatMap { args.indices.contains($0 + 1) ? nativeIdsByCommandId[args[$0 + 1]] : nil }
             if let id, session.owners?[String(id)] != nil,
                pendingRestoration.assignments[id] == nil { continue }
-            if let id, MacWindow.allWindowsMap[id]?.discoveryInitialization?.isInProgress == true {
+            if let id, managedWindow(nativeId: id)?.discoveryInitialization?.isInProgress == true {
                 failed.insert(id)
                 continue
             }
@@ -113,8 +119,8 @@ enum WindowManagerHandoff {
         }
         // Discovery can run while a command awaits. Only IDs included in the
         // original command plan have actually had their assignment restored.
-        for text in ids {
-            if let id = UInt32(text), !failed.contains(id) { pendingRestoration.discard(id) }
+        for id in nativeIdsByCommandId.values where !failed.contains(id) {
+            pendingRestoration.discard(id)
         }
     }
 
@@ -124,20 +130,47 @@ enum WindowManagerHandoff {
         forgetRestoration()
         // Drain canceled AX work before AeroSpace restores the session.
         await drainWindowWrites()
-        var available: Set<String>?
+        var available: [String: String]?
         for _ in 0 ..< 80 {
-            if let answer = try? await remoteAnswer(["list-windows", "--all", "--format", "%{window-id}"]),
-               answer.exitCode == 0, answer.serverVersionAndHash != "\(aeroSpaceAppVersion) \(gitHash)"
-            {
-                available = Set(answer.stdout.split(separator: "\n").map(String.init))
-                if available?.isSuperset(of: session.windows.map { $0[0] }) == true { break }
+            if let ids = try? await stockCommandIds() {
+                available = ids
+                if Set(ids.keys).isSuperset(of: session.windows.map { $0[0] }) { break }
             }
             try await Task.sleep(for: .milliseconds(100))
         }
         guard let available else { throw HandoffError.message("AeroSpace did not become ready. AquaSpace has stopped window management.") }
-        for args in session.restorationCommands(availableWindowIds: available) {
+        for args in session.restorationCommands(windowIds: available) {
             _ = try await remoteCommand(args)
         }
+    }
+
+    /// The version of the running stock AeroSpace decides how to read macOS window IDs.
+    private static func stockWindowIdQuery() async throws -> StockWindowIdQuery {
+        let answer = try await remoteAnswer(["list-workspaces", "--focused"])
+        guard answer.exitCode == 0, let query = StockWindowIdQuery(serverVersionAndHash: answer.serverVersionAndHash) else {
+            throw HandoffError.message("Cannot read the version of the running AeroSpace (\(answer.serverVersionAndHash))")
+        }
+        return query
+    }
+
+    /// The windows that stock AeroSpace lists now: macOS window ID -> stock's `--window-id`.
+    private static func stockCommandIds() async throws -> [String: String] {
+        let probe = try await remoteAnswer(["list-workspaces", "--focused"])
+        guard probe.exitCode == 0, probe.serverVersionAndHash != "\(aeroSpaceAppVersion) \(gitHash)",
+              let query = StockWindowIdQuery(serverVersionAndHash: probe.serverVersionAndHash)
+        else { throw HandoffError.message("AeroSpace is not ready") }
+        let answer = try await remoteAnswer(["list-windows", "--all", "--format", "\(query.nativeIdFormat)\t%{window-id}"])
+        guard answer.exitCode == 0, answer.serverVersionAndHash == probe.serverVersionAndHash else {
+            throw HandoffError.message("AeroSpace is not ready")
+        }
+        return StockWindowIdQuery.commandIds(answer.stdout)
+    }
+
+    /// Session rows, pending restoration and the WindowServer inventory name a window by
+    /// its macOS window ID. The model names it by an OpaqueWindowId.
+    private static func nativeId(_ window: Window?) -> UInt32? { (window as? MacWindow)?.nativeWindowId }
+    private static func managedWindow(nativeId id: UInt32) -> MacWindow? {
+        MacWindow.allWindows.first { $0.nativeWindowId == id }
     }
 
     private struct RestorationAnchor: Equatable {
@@ -152,7 +185,7 @@ enum WindowManagerHandoff {
             fullscreen = value.isFullscreen
         }
     }
-    private static var restorationRootTokens: [UInt32: UUID] = [:]
+    private static var restorationRootTokens: [UInt32: UUID] = [:] // By macOS window ID
 
     private static func captureOwners(_ pids: [UInt32: Int32]) -> [String: WindowRestorationOwner] {
         guard let before = getRestorationWindowOwners() else { return [:] }
@@ -215,8 +248,8 @@ enum WindowManagerHandoff {
             window.userMutationToken = UUID()
             // Invalidate the delayed callback even if there is no saved intent.
             window.discoveryInitialization?.supersede()
-            if pendingRestoration.assignments[window.windowId]?.owner.pid == window.app.pid {
-                discardPendingRestoration(window.windowId)
+            if let id = nativeId(window), pendingRestoration.assignments[id]?.owner.pid == window.app.pid {
+                discardPendingRestoration(id)
             }
         }
     }
@@ -247,10 +280,11 @@ enum WindowManagerHandoff {
         reconcilePendingRestoration()
         for id in Array(pendingRestoration.assignments.keys).sorted() {
             guard let assignment = pendingRestoration.assignments[id],
-                  let window = MacWindow.allWindowsMap[id], window.macApp.pid == assignment.owner.pid else { continue }
+                  let window = Window.get(byNativeId: id, pid: assignment.owner.pid) as? MacWindow,
+                  window.macApp.pid == assignment.owner.pid else { continue }
             if window.discoveryInitialization?.isInProgress == true { continue }
             let initialization = window.discoveryInitialization
-            if focus.windowOrNil?.windowId == id || NSWorkspace.shared.frontmostApplication?.processIdentifier == assignment.owner.pid {
+            if nativeId(globalFocus.windowOrNil) == id || NSWorkspace.shared.frontmostApplication?.processIdentifier == assignment.owner.pid {
                 pendingRestoration.discard(id)
                 continue
             }
@@ -266,11 +300,11 @@ enum WindowManagerHandoff {
                 continue
             }
             restorationAnchors[id] = anchor
-            var proof = try? await window.macApp.restorationWindowProof(id, level: getWindowLevel(for: id, .cancellable))
+            var proof = try? await window.macApp.restorationWindowProof(id, level: getWindowLevel(forNativeId: id, .cancellable))
             let initialRootToken = proof?.token
             let initialRootAccepted = proof.map { rememberRestorationRoot($0.token, for: id) } ?? true
             if initialRootAccepted, proof != nil, proof?.type != .popup {
-                proof = try? await window.macApp.restorationWindowProof(id, level: getWindowLevel(for: id, .cancellable))
+                proof = try? await window.macApp.restorationWindowProof(id, level: getWindowLevel(forNativeId: id, .cancellable))
             }
             // A fresh native read may suspend. Revalidate model, native ownership,
             // process generation and exclusive controller admission afterwards.
@@ -285,8 +319,8 @@ enum WindowManagerHandoff {
             // Keep the assignment retryable; it must not race subsequent rules.
             if window.discoveryInitialization?.isInProgress == true ||
                 window.discoveryInitialization !== initialization { continue }
-            let changed = MacWindow.allWindowsMap[id] !== window || RestorationAnchor(window) != anchor ||
-                focus.windowOrNil?.windowId == id || proof?.focused == true
+            let changed = managedWindow(nativeId: id) !== window || RestorationAnchor(window) != anchor ||
+                nativeId(globalFocus.windowOrNil) == id || proof?.focused == true
             // Token checks are separate to keep an unavailable AX read retryable.
             let rootChanged = !initialRootAccepted || proof.map { value in
                 initialRootToken != value.token || !rememberRestorationRoot(value.token, for: id)
@@ -331,47 +365,53 @@ enum WindowManagerHandoff {
         // read blocks export (leaving the running manager alone); a proven root
         // replacement revokes stale intent before any saved row can override it.
         for id in Array(restorationRootTokens.keys).sorted() where pendingRestoration.assignments[id] != nil {
-            guard let window = MacWindow.allWindowsMap[id],
-                  let proof = try await window.macApp.restorationWindowProof(id, level: getWindowLevel(for: id, .cancellable)) else {
+            guard let window = managedWindow(nativeId: id),
+                  let proof = try await window.macApp.restorationWindowProof(id, level: getWindowLevel(forNativeId: id, .cancellable)) else {
                 throw HandoffError.message("Cannot verify pending window root continuity for export")
             }
             guard rememberRestorationRoot(proof.token, for: id) else { continue }
-            guard let finalProof = try await window.macApp.restorationWindowProof(id, level: getWindowLevel(for: id, .cancellable)) else {
+            guard let finalProof = try await window.macApp.restorationWindowProof(id, level: getWindowLevel(forNativeId: id, .cancellable)) else {
                 throw HandoffError.message("Cannot verify pending window root continuity for export")
             }
             _ = rememberRestorationRoot(finalProof.token, for: id)
         }
         reconcilePendingRestoration()
+        // Rows name windows by macOS window ID: a stable ID that every manager can map.
+        var pids: [UInt32: Int32] = [:]
         let windows = MacWindow.allWindows.compactMap { window -> String? in
-            guard window.isBound, let workspace = window.nodeWorkspace,
+            guard window.isBound, let id = window.nativeWindowId, let workspace = window.nodeWorkspace,
                   let layout = toLayoutResult(w: window).getIgnoringErrorsOrNil()
             else { return nil }
-            return [String(window.windowId), workspace.name, layout.toString(), String(window.isFullscreen)].joined(separator: "\t")
+            pids[id] = window.macApp.pid
+            return [String(id), workspace.name, layout.toString(), String(window.isFullscreen)].joined(separator: "\t")
         }
         let workspaces = Workspace.all.map { [$0.name, toLayoutString(tc: $0.rootTilingContainer)].joined(separator: "\t") }
+        let focus = globalFocus
         var session = WindowManagerSession(windows: windows.joined(separator: "\n"), workspaces: workspaces.joined(separator: "\n"),
-                                    workspace: focus.workspace.name, focusedWindow: focus.windowOrNil.map { String($0.windowId) } ?? "")
+                                    workspace: focus.workspace.name, focusedWindow: nativeId(focus.windowOrNil).map { String($0) } ?? "")
         let currentIds = Set(session.windows.compactMap { UInt32($0[0]) })
-        session.owners = captureOwners(MacWindow.allWindowsMap.filter { currentIds.contains($0.key) }.mapValues { $0.macApp.pid })
+        session.owners = captureOwners(pids.filter { currentIds.contains($0.key) })
         let foregroundPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
         for (id, assignment) in pendingRestoration.assignments {
-            let current = MacWindow.allWindowsMap[id]
+            let current = managedWindow(nativeId: id)
             let changed = current.map { value in restorationAnchors[id].map { $0 != RestorationAnchor(value) } ?? false } ?? false
             if foregroundPid == nil || foregroundPid == assignment.owner.pid ||
-                focus.windowOrNil?.windowId == id || changed {
+                nativeId(globalFocus.windowOrNil) == id || changed {
                 pendingRestoration.discard(id)
             }
         }
         return session.retainingPending(pendingRestoration.assignments)
     }
 
-    private static func capture(_ command: ([String]) async throws -> String) async throws -> WindowManagerSession {
-        let windows = try await command(WindowManagerSession.windowQuery)
+    /// Reads stock AeroSpace's session. `ids` says how that version prints macOS window IDs.
+    private static func capture(_ command: ([String]) async throws -> String, _ ids: StockWindowIdQuery) async throws -> WindowManagerSession {
+        let windowQuery = WindowManagerSession.windowQuery(ids)
+        let windows = try await command(windowQuery)
         let workspaces = try await command(WindowManagerSession.workspaceQuery)
         let workspace = try await command(["list-workspaces", "--focused"])
-        let focused = (try? await command(["list-windows", "--focused", "--format", "%{window-id}"])) ?? ""
+        let focused = (try? await command(["list-windows", "--focused", "--format", ids.nativeIdFormat])) ?? ""
         var session = WindowManagerSession(windows: windows, workspaces: workspaces, workspace: workspace, focusedWindow: focused)
-        let rows = try await command(["list-windows", "--all", "--format", "%{window-id}\t%{app-pid}"])
+        let rows = try await command(["list-windows", "--all", "--format", "\(ids.nativeIdFormat)\t%{app-pid}"])
         var pids: [UInt32: Int32] = [:]
         var duplicates: Set<UInt32> = []
         for row in rows.split(separator: "\n").map({ $0.components(separatedBy: "\t") }) {
@@ -380,7 +420,7 @@ enum WindowManagerHandoff {
         }
         for id in duplicates { pids.removeValue(forKey: id) }
         session.owners = captureOwners(pids)
-        guard try await command(WindowManagerSession.windowQuery) == windows else {
+        guard try await command(windowQuery) == windows else {
             throw HandoffError.message("Stock window assignments changed during capture")
         }
         return session

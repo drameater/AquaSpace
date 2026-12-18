@@ -40,12 +40,8 @@ import CoreFoundation
     let windows = ThreadGuardedValue([UInt32: AxWindow]())
     let nativeTabs = ThreadGuardedValue(AxNativeTabState())
     var windowsCount = 0
-    var setFrameJobs: [UInt32: RunLoopJob] = [:]
+    var setFrameJobs: [JOBKEY: RunLoopJob] = [:]
     var thread: ReplayThread? = ReplayThread()
-    struct WindowRefresh {
-        var aliveWindowIds: [UInt32] = []
-        var nativeTabUpdate = NativeTabUpdate()
-    }
     func destroy() async {}
     func seed(_ roots: [AXUIElement]) {
         windows.threadGuarded = Dictionary(uniqueKeysWithValues: roots.map { ($0.owner!, AxWindow($0)) })
@@ -108,30 +104,40 @@ def prepare(args):
     mac_app = production('tree/MacApp.swift')
     stock, stock_origin = stock_refresh()
     bodies = {}
-    for name, body, extra in (('Stock', stock, ''),
-                              ('Aqua', mac_app.decl(REFRESH),
-                               mac_app.decl('struct RestorationWindowProof:', 'func restorationWindowProof('))):
+    # The current refresh also runs upstream's native-tab swap heuristic, which returns at once
+    # while upstream's native tabs are off (tree/nativeTabSeam.swift). Compile both unchanged.
+    aqua_extra = ('    private var windowIdMapping = BiDictionary<OpaqueWindowId, UInt32>()\n' +
+                  mac_app.decl('struct RestorationWindowProof:', 'func restorationWindowProof(', 'struct WindowRefresh:',
+                               'func nativeWindowId(of', 'func opaqueWindowId(of', 'func getOrRegisterOpaqueWindowId(') +
+                  mac_app.between('private var bgTabsScheduledForPrune', 'private func destroy()'))
+    for name, key, body, extra in (('Stock', 'UInt32', stock, ''), ('Aqua', 'OpaqueWindowId', mac_app.decl(REFRESH), aqua_extra)):
         body = body.replace('private func', 'func', 1)
         bodies[name] = hashlib.sha256(body.encode()).hexdigest()
-        write(f'Replay{name}App.swift', APP_WRAPPER.replace('NAME', name).replace('BODY', body + extra))
+        write(f'Replay{name}App.swift', APP_WRAPPER.replace('NAME', name).replace('JOBKEY', key).replace('BODY', body + extra))
+    write('AxNativeTabGroupFingerprint.swift', mac_app.decl('struct AxNativeTabGroupFingerprint:').replace('private struct', 'struct'))
     # Whole files. nativeTabSlotTransfer.swift binds windows through the local tree stubs.
     for relative in ('model/NativeTabReplacement.swift', 'tree/nativeTabTopology.swift', 'tree/nativeTabs.swift',
-                     'tree/nativeTabSlotTransfer.swift', 'util/AxUiElementMock.swift', 'model/KnownBundleId.swift',
+                     'tree/nativeTabSlotTransfer.swift', 'tree/nativeTabSeam.swift', 'tree/tombstones.swift', 'util/AxUiElementMock.swift',
+                     'util/BiDictionary.swift', 'util/Point.swift', 'model/KnownBundleId.swift',
                      'model/PendingWindowRestoration.swift', 'model/WindowControlPermission.swift',
                      'model/WindowManagerSession.swift'):
         write(relative.split('/')[-1], harness.retarget_imports(
             production(relative).text, drop=('AppKit', 'Common'), add=('Foundation', 'CoreFoundation')))
     write('DictionaryEx.swift', harness.SwiftSource('Sources/Common/util/DictionaryEx.swift').text)
+    write('OpaqueWindowId.swift', harness.SwiftSource('Sources/Common/model/OpaqueWindowId.swift').text)
+    write('ResOrTimeout.swift', harness.res_or_timeout_source())
     for name in ('ReplayAX.swift', 'ReplayRuntime.swift', 'ReplayNativeTabEnvironment.swift'):
         package.copy(source + name, harness.SHARED_SWIFT / name)
 
     handoff = production('WindowManagerHandoff.swift')
-    write('ReplayHandoff.swift', HANDOFF_HEADER + handoff.decl('static func restoreStartupSession(') + '}\n')
+    # Sessions name windows by macOS window ID; these two helpers map them to model windows.
+    native_ids = handoff.decl('private static func nativeId(', 'private static func managedWindow(').replace('private static', 'static')
+    write('ReplayHandoff.swift', HANDOFF_HEADER + handoff.decl('static func restoreStartupSession(') + native_ids + '}\n')
     anchor = handoff.between('struct RestorationAnchor:', 'static func captureOwners(').replace('private ', '')
     capture_owners = handoff.between('static func captureOwners(', 'static func reconcilePendingRestoration(')
     coordinator = handoff.between('static func reconcilePendingRestoration(', 'static func capture(_ command:').replace(
         'private static func captureCurrentModel', 'static func captureCurrentModel')
-    write('ReplayCoordinator.swift', COORDINATOR_HEADER + anchor + capture_owners + coordinator + '}\n')
+    write('ReplayCoordinator.swift', COORDINATOR_HEADER + anchor + capture_owners + coordinator + native_ids + '}\n')
 
     # Exercise the real shell command entrypoint and movement helper. Only tree
     # storage/AX are replaced; the pre-bind policy is in WindowRestorationMutation.swift.

@@ -17,7 +17,7 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
                 Button {
                     Task.startUnstructured {
                         try await runLightSession(.menuBarButton, token) {
-                            let args: ReloadConfigCmdArgs = ReloadConfigCmdArgs(rawArgs: []).copy(\.warningsAsErrors, true)
+                            let args: ReloadConfigCmdArgs = ReloadConfigCmdArgs(rawArgs: []).with(\.warningsAsErrors, true)
                             _ = await reloadConfig_nonCancellable(args: args)
                         }
                     }
@@ -42,7 +42,8 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
                 Divider()
             }
             Button {
-                NSWorkspace.shared.open(URL(string: "https://github.com/sponsors/nikitabobko").orDie())
+                guard let url = URL(string: "https://github.com/sponsors/nikitabobko") else { return }
+                NSWorkspace.shared.open(url)
                 viewModel.sponsorshipMessage = sponsorshipPrompts.randomElement().orDie()
             } label: {
                 Text("Sponsor upstream AeroSpace on GitHub")
@@ -61,9 +62,10 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
             openConfigButton()
             reloadConfigButton(warningsAsErrors: false)
         } else {
-            Button("\(aeroSpaceAppName) requires accessibility permission to move windows") {
+            Button("\(aeroSpaceAppName) needs macOS permission to move windows") {
                 viewModel.axPermissionStatus = .waitingWithPrompt
             }
+            Divider()
         }
         Button("Quit \(aeroSpaceAppName)") {
             Task.startUnstructured {
@@ -114,7 +116,7 @@ func reloadConfigButton(showShortcutGroup: Bool = false, warningsAsErrors: Bool)
         let button = Button("Reload config") {
             Task.startUnstructured {
                 try await runLightSession(.menuBarButton, token) {
-                    let args: ReloadConfigCmdArgs = ReloadConfigCmdArgs(rawArgs: []).copy(\.warningsAsErrors, warningsAsErrors)
+                    let args: ReloadConfigCmdArgs = ReloadConfigCmdArgs(rawArgs: []).with(\.warningsAsErrors, warningsAsErrors)
                     _ = await reloadConfig_nonCancellable(args: args)
                 }
             }

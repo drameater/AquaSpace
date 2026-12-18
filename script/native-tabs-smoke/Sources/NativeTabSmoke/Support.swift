@@ -1,9 +1,8 @@
 @testable import AppBundle
 import Common
 import Foundation
-// The repo recognizes its test environment by XCTestCase's runtime name.
-// Supply that marker for the simulated monitor/config context in this standalone harness.
-@objc(XCTestCase) final class NativeTabValidationTestMarker: NSObject {}
+// isUnitTest is true in every process that does not run initAppBundle(), so this
+// harness gets the simulated monitor and config context of upstream's tests.
 @MainActor
 func setUpWorkspacesForTests() {
     config = defaultConfig
@@ -23,9 +22,9 @@ func setUpWorkspacesForTests() {
     }
     check(Workspace.get(byName: "setUpWorkspacesForTests").focusWorkspace())
     Workspace.garbageCollectUnusedWorkspaces()
-    check(focus.workspace.isEffectivelyEmpty)
-    check(focus.workspace === Workspace.all.singleOrNil(), Workspace.all.map(\.description).joined(separator: ", "))
-    check(mainMonitorInfo.setActiveWorkspace(focus.workspace))
+    check(globalFocus.workspace.isEffectivelyEmpty)
+    check(globalFocus.workspace === Workspace.all.singleOrNil(), Workspace.all.map(\.description).joined(separator: ", "))
+    check(mainMonitorInfo.setVisibleWorkspace(globalFocus.workspace))
 
     TestApp.shared.focusedWindow = nil
     TestApp.shared.windows = []

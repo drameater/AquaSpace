@@ -66,6 +66,8 @@ class FakeTools:
         self.root, self.tag, self.distance, self.dirty, self.arch = root, tag, distance, dirty, arch
         self.calls = []
         self.bin = root / 'fake-bin'
+        self.compile_env = None
+        self.stale_binaries = None
         self.sips_skips, self.sips_wrong_size, self.drop_from_icns = set(), set(), set()
 
     def sips(self, pixels, source, out):
@@ -85,7 +87,7 @@ class FakeTools:
         if tool == 'swift':
             if '--show-bin-path' in args:
                 return str(self.bin) + '\n'
-            self.compile(Path(args[args.index('--package-path') + 1]))
+            self.compile(args, env)
             return ''
         if tool == 'sips':
             return self.sips(int(args[2]), Path(args[4]), Path(args[6]))
@@ -120,11 +122,12 @@ class FakeTools:
             return str(COMMIT_TIME)
         raise AssertionError(f'Unexpected git call: {args}')
 
-    def compile(self, package):
-        # A stand-in binary embeds the generated Swift sources, as the compiler embeds their strings.
-        common = package / 'Sources/Common'
-        text = (common / 'versionGenerated.swift').read_bytes() + (common / 'gitHashGenerated.swift').read_bytes()
+    def compile(self, args, env):
+        # A stand-in binary embeds the build-info file, as `ld -sectcreate __TEXT __aero_build` does.
+        self.compile_env = env
+        text = Path(args[args.index('__aero_build') + 2]).read_bytes()
         self.bin.mkdir(parents=True, exist_ok=True)
+        self.stale_binaries = [name for name in ('AeroSpaceApp', 'aerospace') if (self.bin / name).exists()]
         for name in ('AeroSpaceApp', 'aerospace'):
             (self.bin / name).write_bytes(b'\xcf\xfa\xed\xfe' + text)
             (self.bin / name).chmod(0o755)
@@ -143,7 +146,7 @@ class Checkout:
     def __init__(self, path):
         self.path = path
         real = SCRIPT.parent
-        for name in ('Package.swift', 'Package.resolved', 'script/aquaspace-Info.plist',
+        for name in ('Package.swift', 'Package.resolved', 'versions.sh', 'script/aquaspace-Info.plist',
                      'docs/config-examples/default-config.toml'):
             (path / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(real / name, path / name)
@@ -152,8 +155,7 @@ class Checkout:
         icon.write_bytes(png(1024, 1024))
         common = path / 'Sources/Common'
         common.mkdir(parents=True)
-        (common / 'versionGenerated.swift').write_text('public let aeroSpaceAppVersion = "0.0.0-SNAPSHOT"\n')
-        (common / 'gitHashGenerated.swift').write_text('public let gitHash = "SNAPSHOT"\n')
+        (common / 'buildInfo.swift').write_text('public let aeroSpaceAppVersion = "0.0.0-SNAPSHOT"\n')
         (common / 'appMetadata.swift').write_text('public let stableAeroSpaceAppId = "local.aquaspace"\n')
 
 
@@ -273,6 +275,36 @@ class BundleTests(BuilderTest):
             self.assertIn(b'0.21.3-aquaspace.71.g79e53f21', data)
             self.assertIn(REVISION.encode(), data)
 
+    def test_linker_embeds_the_build_info_and_the_deployment_target_comes_from_versions_sh(self):
+        self.main()
+        builds = [c for c in self.tools.calls if Path(c[0]).name == 'swift' and '--show-bin-path' not in c]
+        self.assertEqual(len(builds), 1)
+        flags = builds[0]
+        start = flags.index('-sectcreate') - 1
+        self.assertEqual(flags[start:start + 7], ['-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__aero_build', '-Xlinker'])
+        version, git_hash, short_hash = Path(flags[start + 7]).read_text().splitlines()
+        self.assertEqual(version, '0.21.3-aquaspace.71.g79e53f21')
+        digest = git_hash.removeprefix(REVISION + '-aquaspace-')
+        self.assertRegex(digest, r'^[0-9a-f]{12}$')
+        self.assertEqual(short_hash, REVISION[:8] + '-aqua-' + digest[:6])
+        # versions.sh of this repository says 13: the same minimum as upstream's release build.
+        self.assertEqual(self.tools.compile_env['SWIFTPM_MACOS_MIN_DEPLOYMENT_TARGET'], '13')
+
+    def test_old_binaries_are_removed_so_a_new_version_always_reaches_the_linker(self):
+        self.tools.bin.mkdir(parents=True)
+        for name in ('AeroSpaceApp', 'aerospace'):
+            (self.tools.bin / name).write_bytes(b'old version')
+        self.main()
+        self.assertEqual(self.tools.stale_binaries, [])
+
+    def test_missing_deployment_target_stops_before_the_compile(self):
+        (self.root / 'versions.sh').write_text('SWIFT_TOOLCHAIN_VERSION=6.4.3\n')
+        with patch('sys.stderr') as stderr, self.assertRaises(SystemExit):
+            self.main()
+        written = ''.join(call.args[0] for call in stderr.write.call_args_list)
+        self.assertIn('versions.sh has no MACOS_MIN_DEPLOYMENT_TARGET', written)
+        self.assertFalse(any(Path(c[0]).name == 'swift' for c in self.tools.calls))
+
     def test_package_sandbox_is_on_unless_disabled(self):
         self.main()
         swift = [c for c in self.tools.calls if Path(c[0]).name == 'swift']
@@ -319,7 +351,7 @@ class FailureTests(BuilderTest):
 
     def test_failed_compile_keeps_the_previous_build(self):
         self.stage_previous_build()
-        def failing_compile(package):
+        def failing_compile(args, env):
             raise build.BuildError('swift build failed with exit code 1')
         self.tools.compile = failing_compile
         self.assert_stops('swift build failed')
@@ -335,8 +367,8 @@ class FailureTests(BuilderTest):
     def test_binary_without_the_revision_fails_validation(self):
         self.stage_previous_build()
         original = self.tools.compile
-        def stale_compile(package):
-            original(package)
+        def stale_compile(args, env):
+            original(args, env)
             (self.tools.bin / 'aerospace').write_bytes(b'stale binary')
             (self.tools.bin / 'aerospace').chmod(0o755)
         self.tools.compile = stale_compile
@@ -374,7 +406,9 @@ class FailureTests(BuilderTest):
     def test_wrong_helper_link_fails_validation(self):
         app = self.root / 'manual.app'
         version = build.derive_version(self.root)
-        self.tools.compile(self.root)  # Needs Sources/Common in the fake root.
+        info = self.root / 'build-info.txt'
+        build.write_build_info(info, version.short, version.revision, 'digest123456')
+        self.tools.compile(['-Xlinker', '__aero_build', '-Xlinker', str(info)], {})
         build.assemble_bundle(app, self.tools.bin, self.root, version, self.root)
         link = app / 'Contents/Helpers/aerospace'
         link.unlink()
@@ -425,7 +459,7 @@ class InstallerOptionTests(BuilderTest):
             self.assertEqual(build.ready_timeout(value), value)
 
     def test_failed_build_starts_no_installer(self):
-        def failing_compile(package):
+        def failing_compile(args, env):
             raise build.BuildError('swift build failed with exit code 1')
         self.tools.compile = failing_compile
         with patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit) as stopped:
@@ -513,18 +547,13 @@ class ManifestCompatibilityTests(BuilderTest):
 
 
 class SourceStagingTests(BuilderTest):
-    def test_generated_version_files_change_only_when_their_content_changes(self):
-        source = self.root / 'staged'
-        build.stage_sources(self.root, source)
-        common = source / 'Sources/Common'
-        build.write_legacy_version_sources(common, '1.0.0-aquaspace.1.gabc', REVISION, 'digest123456')
-        before = (common / 'versionGenerated.swift').stat().st_mtime_ns
-        os.utime(common / 'versionGenerated.swift', ns=(before - 10**9, before - 10**9))
-        build.stage_sources(self.root, source)
-        hash_text = build.write_legacy_version_sources(common, '1.0.0-aquaspace.1.gabc', REVISION, 'digest123456')
-        self.assertEqual((common / 'versionGenerated.swift').stat().st_mtime_ns, before - 10**9)
-        self.assertIn('1.0.0-aquaspace.1.gabc', (common / 'versionGenerated.swift').read_text())
+    def test_build_info_holds_the_version_git_hash_and_short_hash_in_order(self):
+        # Sources/Common/buildInfo.swift reads these three lines from the __aero_build section.
+        info = self.root / 'staged/build-info.txt'
+        hash_text = build.write_build_info(info, '1.0.0-aquaspace.1.gabc', REVISION, 'digest123456')
         self.assertEqual(hash_text, REVISION + '-aquaspace-digest123456')
+        self.assertEqual(info.read_text(), '1.0.0-aquaspace.1.gabc\n' + REVISION + '-aquaspace-digest123456\n' +
+                         REVISION[:8] + '-aqua-digest\n')
 
     def test_deleted_source_files_leave_the_staged_copy(self):
         source = self.root / 'staged'
@@ -643,7 +672,7 @@ class PublishTests(FailureTests):
                 self.assertFalse(self.app.exists())
                 # The next build fails before publishing; the previous build must be back in place
                 # with its own manifest, or with none if it had none.
-                def failing_compile(package):
+                def failing_compile(args, env):
                     raise build.BuildError('swift build failed with exit code 1')
                 self.tools.compile = failing_compile
                 self.assert_stops('swift build failed')
@@ -779,7 +808,7 @@ class StrandedPreviousBuildTests(FailureTests):
         self.assertEqual(len(stranded), 1)
         self.assertEqual((stranded[0] / 'Contents/marker').read_text(), 'previous')
         # The next build restores it before it compiles, so a failed compile keeps it.
-        def failing_compile(package):
+        def failing_compile(args, env):
             raise build.BuildError('swift build failed with exit code 1')
         self.tools.compile = failing_compile
         with patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit):

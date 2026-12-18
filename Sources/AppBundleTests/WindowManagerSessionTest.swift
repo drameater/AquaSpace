@@ -28,7 +28,7 @@ struct WindowManagerSessionTest {
             workspaces: "work's space\tv_tiles\n5\th_accordion",
             workspace: "5\n", focusedWindow: "23\n",
         )
-        let commands = session.restorationCommands(availableWindowIds: ["12", "23"])
+        let commands = session.restorationCommands(windowIds: ["12": "12", "23": "23"])
         #expect(commands.contains(["move-node-to-workspace", "--window-id", "12", "work's space"]))
         #expect(commands.contains(["layout", "--window-id", "12", "floating"]))
         #expect(commands.contains(["fullscreen", "on", "--window-id", "23"]))
@@ -39,6 +39,44 @@ struct WindowManagerSessionTest {
 
     @Test func handoffIgnoresClosedFocusAndMalformedWindowRows() {
         let session = WindowManagerSession(windows: "bad\trow\ninvalid\t1\tfloating\tfalse", workspaces: "", workspace: "", focusedWindow: "9")
-        #expect(session.restorationCommands(availableWindowIds: []).isEmpty)
+        #expect(session.restorationCommands(windowIds: [:]).isEmpty)
+    }
+
+    /// Session rows hold macOS window IDs. A receiver with opaque window IDs (stock
+    /// AeroSpace 0.22 with experimental native tabs) gets its own IDs in every command.
+    @Test func handoffMapsMacosWindowIdsToTheReceiversWindowIds() {
+        let session = WindowManagerSession(
+            windows: "12\tone\tfloating\tfalse\n23\ttwo\th_tiles\ttrue\n99\told\th_tiles\tfalse",
+            workspaces: "", workspace: "two", focusedWindow: "23",
+        )
+        let commands = session.restorationCommands(windowIds: ["12": "7", "23": "8"])
+        #expect(commands == [
+            ["move-node-to-workspace", "--window-id", "7", "one"],
+            ["move-node-to-workspace", "--window-id", "8", "two"],
+            ["layout", "--window-id", "7", "floating"],
+            ["fullscreen", "on", "--window-id", "8"],
+            ["workspace", "two"],
+            ["focus", "--window-id", "8"],
+        ])
+    }
+
+    @Test func stockVersionDecidesHowToReadMacosWindowIds() {
+        #expect(StockWindowIdQuery(serverVersionAndHash: "0.22.1-Beta 0123abcd") == .nativeVariable)
+        #expect(StockWindowIdQuery(serverVersionAndHash: "0.22.0-Beta 0123abcd") == .nativeVariable)
+        #expect(StockWindowIdQuery(serverVersionAndHash: "1.0.0 0123abcd") == .nativeVariable)
+        #expect(StockWindowIdQuery(serverVersionAndHash: "0.21.3-Beta 0123abcd") == .windowIdIsNative)
+        #expect(StockWindowIdQuery(serverVersionAndHash: "0.9.10-Beta 0123abcd") == .windowIdIsNative)
+        #expect(StockWindowIdQuery(serverVersionAndHash: "0.22-Beta 0123abcd") == nil)
+        #expect(StockWindowIdQuery(serverVersionAndHash: "SNAPSHOT") == nil)
+        #expect(StockWindowIdQuery(serverVersionAndHash: "") == nil)
+        #expect(StockWindowIdQuery.nativeVariable.nativeIdFormat == "%{window-id-native}")
+        #expect(StockWindowIdQuery.windowIdIsNative.nativeIdFormat == "%{window-id}")
+        #expect(WindowManagerSession.windowQuery(.nativeVariable)[3].hasPrefix("%{window-id-native}\t"))
+        #expect(WindowManagerSession.windowQuery(.windowIdIsNative)[3].hasPrefix("%{window-id}\t"))
+    }
+
+    @Test func stockCommandIdsDropRowsWithoutAUniqueMacosWindowId() {
+        let output = "12\t7\nNULL-WINDOW-ID\t9\n0\t10\n013\t11\n23\t8\n23\t12\n31\t\nbad"
+        #expect(StockWindowIdQuery.commandIds(output) == ["12": "7"])
     }
 }

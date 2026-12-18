@@ -15,29 +15,27 @@ extension NWConnection {
     }
 
     public func initConnection() async -> ((), error: InitConnectionError?) {
+        // A connection that is already cancelled never reports another state.
         if case .cancelled = state { return ((), .nwError(.posix(.ECANCELED))) }
-        let error1 = await withCheckedContinuation { cont in
-            let isDone = IsDone()
-            stateUpdateHandler = { state in
-                Task.startUnstructured {
-                    let error: NWError?
-                    switch state {
-                        case .preparing, .setup: return
-                        case .cancelled: error = .posix(.ECANCELED)
-                        case .ready: error = nil
-                        case .failed(let e), .waiting(let e): error = e
-                        @unknown default: die("Unknown NWConnection.State: \(state)")
-                    }
-                    // Make sure to resume continuation only once
-                    if await isDone.markAsDone().wasAlreadyDone {
-                        return
-                    }
-                    self.stateUpdateHandler = nil
-                    cont.resume(returning: error.map(InitConnectionError.nwError))
-                }
+        let (stream, cont) =
+            AsyncStream.makeStream(of: InitConnectionError.self, bufferingPolicy: .bufferingOldest(1))
+        stateUpdateHandler = { state in
+            let error: NWError?
+            switch state {
+                case .preparing, .setup: return
+                // A cancel during setup must end the wait. Otherwise a caller's timeout cannot stop it.
+                case .cancelled: error = .posix(.ECANCELED)
+                case .ready: error = nil
+                case .failed(let e), .waiting(let e): error = e
+                @unknown default: die("Unknown NWConnection.State: \(state)")
             }
-            start(queue: .global())
+            self.stateUpdateHandler = nil
+            if let error { cont.yield(InitConnectionError.nwError(error)) }
+            cont.finish()
         }
+        start(queue: .global())
+
+        let error1: InitConnectionError? = await stream.first()
         if error1 != nil { return ((), error1) }
 
         let error2 = await writeUInt32(SOCKET_PROTOCOL_VERSION).error
@@ -122,15 +120,5 @@ extension NWConnection {
             case .failure(let e):
                 return .failure(e)
         }
-    }
-}
-
-private actor IsDone {
-    private var isDone: Bool = false
-
-    func markAsDone() -> (wasAlreadyDone: Bool, ()) {
-        let old = isDone
-        isDone = true
-        return (old, ())
     }
 }

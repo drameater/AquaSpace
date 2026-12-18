@@ -2,6 +2,9 @@
 import AppKit
 import Common
 
+/// AquaSpace runs with upstream's native tabs off, so a model window ID is the macOS window ID.
+func modelId(_ id: UInt32) -> OpaqueWindowId { OpaqueWindowId(UInt64(id)) }
+
 @MainActor
 enum SmokeState {
     static var windows: [UInt32: NSWindow] = [:]
@@ -25,16 +28,16 @@ enum SmokeState {
         }
     }
     static func adopt(_ replacements: [UInt32: UInt32], exposedWindowIds: Set<UInt32>) {
-        let focusedWorkspace = focus.workspace
+        let focusedWorkspace = globalFocus.workspace
         let plan = nativeTabTransferPlan(replacements: replacements, managedWindowIds: Set(model.keys), exposedWindowIds: exposedWindowIds)
         for (newId, oldId) in plan {
             let old = model[oldId]!
             let workspace = old.nodeWorkspace!
-            let index = old.ownIndex
-            let new = model[newId] ?? TestWindow.new(id: newId, parent: Workspace.get(byName: "would-be-wrong-workspace").rootTilingContainer)
+            let index = old.ownIndex(in: .all)
+            let new = model[newId] ?? TestWindow.new(id: modelId(newId), parent: Workspace.get(byName: "would-be-wrong-workspace").rootTilingContainer)
             transferNativeTabState(from: old, to: new)
-            precondition(new.nodeWorkspace === workspace && new.ownIndex == index)
-            precondition(focus.workspace === focusedWorkspace, "Background tab switch changed focused workspace")
+            precondition(new.nodeWorkspace === workspace && new.ownIndex(in: .all) == index)
+            precondition(globalFocus.workspace === focusedWorkspace, "Background tab switch changed focused workspace")
             precondition(workspace.allLeafWindowsRecursive.count == 1)
             model.removeValue(forKey: oldId)
             model[newId] = new
@@ -43,13 +46,13 @@ enum SmokeState {
     static func adoptTopology(_ update: NativeTabUpdate) {
         for (newId, sourceId) in update.inheritances where model[newId] == nil {
             if let workspace = model[sourceId]?.nodeWorkspace {
-                model[newId] = TestWindow.new(id: newId, parent: workspace.rootTilingContainer)
+                model[newId] = TestWindow.new(id: modelId(newId), parent: workspace.rootTilingContainer)
             }
         }
         let plan = nativeTabTransferPlan(replacements: update.replacements, managedWindowIds: Set(model.keys), exposedWindowIds: update.exposedWindowIds)
         for (newId, oldId) in plan {
             let old = model[oldId]!
-            let next = model[newId] ?? TestWindow.new(id: newId, parent: Workspace.get(byName: "wrong-workspace").rootTilingContainer)
+            let next = model[newId] ?? TestWindow.new(id: modelId(newId), parent: Workspace.get(byName: "wrong-workspace").rootTilingContainer)
             transferNativeTabState(from: old, to: next)
             model.removeValue(forKey: oldId)
             model[newId] = next
@@ -80,7 +83,7 @@ final class AxSmokeRunner: @unchecked Sendable {
         guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &raw) == .success,
               let windows = raw as? [AXUIElement] else { throw NSError(domain: "own-AX", code: 1) }
         for w in windows {
-            guard let id = w.containingWindowId() else { continue }
+            guard let id = w.containingNativeWindowId().valueOrNil else { continue }
             result[id] = try AxNativeTabObservation.read(id, w, RunLoopJob(.nonCancellable))
         }
         return result
@@ -120,7 +123,7 @@ final class AxSmokeRunner: @unchecked Sendable {
                     for (newId, new) in current {
                         let barEqual = old.tabBar.flatMap { lhs in new.tabBar.map { CFEqual(lhs, $0) } } ?? false
                         let overlap = old.tabs.filter { t in new.tabs.contains { CFEqual(t, $0) } }.count
-                        print("TOPOLOGY old=\(oldId) new=\(newId) barEqual=\(barEqual) owner=\(String(describing: old.tabBar?.containingWindowId())) overlap=\(overlap) shares=\(old.sharesTabBar(with: new)) oldRoot=\(String(describing: old.window?.containingWindowId())) frame=\(String(describing: new.snapshot.frame))")
+                        print("TOPOLOGY old=\(oldId) new=\(newId) barEqual=\(barEqual) owner=\(String(describing: old.tabBar?.containingNativeWindowId().valueOrNil)) overlap=\(overlap) shares=\(old.sharesTabBar(with: new)) oldRoot=\(String(describing: old.window?.containingNativeWindowId().valueOrNil)) frame=\(String(describing: new.snapshot.frame))")
                     }
                 }
                 let result = try state.reconcile(current.map { (windowId: $0.key, ax: $0.value.window!) }, RunLoopJob(.nonCancellable), isAppHidden: false)
@@ -182,7 +185,7 @@ final class AxSmokeRunner: @unchecked Sendable {
             main { SmokeState.close([b, d]) }
             let current = try observe()
             let replacements = try state.reconcile(current.map { (windowId: $0.key, ax: $0.value.window!) }, RunLoopJob(.nonCancellable), isAppHidden: false)
-            for (id, o) in previous { print("closed source \(id): root=\(String(describing: o.window?.containingWindowId())) frame=\(String(describing: o.snapshot.frame)) tabs=\(String(describing: o.snapshot.tabCount))") }
+            for (id, o) in previous { print("closed source \(id): root=\(String(describing: o.window?.containingNativeWindowId().valueOrNil)) frame=\(String(describing: o.snapshot.frame)) tabs=\(String(describing: o.snapshot.tabCount))") }
             for (id, o) in current { print("remaining \(id): frame=\(String(describing: o.snapshot.frame)) tabs=\(String(describing: o.snapshot.tabCount))") }
             print("close selected, final tabs: expected=\([a: b, c: d]) actual=\(replacements)")
             precondition(replacements == [a: b, c: d], "Closing last sibling lost native group")
@@ -193,8 +196,8 @@ final class AxSmokeRunner: @unchecked Sendable {
             let newIds: [UInt32] = DispatchQueue.main.sync { MainActor.assumeIsolated {
                 let e = SmokeState.create("Group 1 new tab", 100)
                 let f = SmokeState.create("Group 2 new tab", 1000)
-                SmokeState.model[e] = TestWindow.new(id: e, parent: Workspace.get(byName: "staged-new-window").rootTilingContainer)
-                SmokeState.model[f] = TestWindow.new(id: f, parent: Workspace.get(byName: "staged-new-window").rootTilingContainer)
+                SmokeState.model[e] = TestWindow.new(id: modelId(e), parent: Workspace.get(byName: "staged-new-window").rootTilingContainer)
+                SmokeState.model[f] = TestWindow.new(id: modelId(f), parent: Workspace.get(byName: "staged-new-window").rootTilingContainer)
                 return [e, f]
             } }
             let bare = try observe()
@@ -227,8 +230,8 @@ let d = SmokeState.create("Group 2 B", 1000)
 SmokeState.windows[a]!.addTabbedWindow(SmokeState.windows[b]!, ordered: .above)
 SmokeState.windows[c]!.addTabbedWindow(SmokeState.windows[d]!, ordered: .above)
 SmokeState.select([a, c])
-SmokeState.model[a] = TestWindow.new(id: a, parent: Workspace.get(byName: "workspace-1").rootTilingContainer, adaptiveWeight: 3)
-SmokeState.model[c] = TestWindow.new(id: c, parent: Workspace.get(byName: "workspace-2").rootTilingContainer, adaptiveWeight: 5)
+SmokeState.model[a] = TestWindow.new(id: modelId(a), parent: Workspace.get(byName: "workspace-1").rootTilingContainer, adaptiveWeight: 3)
+SmokeState.model[c] = TestWindow.new(id: modelId(c), parent: Workspace.get(byName: "workspace-2").rootTilingContainer, adaptiveWeight: 5)
 _ = SmokeState.model[c]!.focusWindow()
 let worker = DispatchQueue(label: "native-tab-smoke.ax")
 worker.async {

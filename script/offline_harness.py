@@ -257,6 +257,17 @@ class SwiftSource:
         return ''.join(parts) + self.text[cursor:]
 
 
+def res_or_timeout_source():
+    """ResOrTimeout and its extensions, cut from production accessibility.swift.
+
+    The replays need it with script/offline-shared/ReplayAX.swift, which mirrors AxResult.
+    """
+    source = SwiftSource('Sources/AppBundle/util/accessibility.swift')
+    return 'import Foundation\n\n' + source.decl(
+        'enum ResOrTimeout<T>', 'extension ResOrTimeout {', 'extension ResOrTimeout<Bool>',
+        'extension ResOrTimeout: Sendable', 'extension ResOrTimeout: Equatable')
+
+
 def retarget_imports(text, drop=(), add=()):
     """Remove `import M` lines for modules in `drop` and put `import A` lines for `add` first."""
     lines = [line for line in text.splitlines(keepends=True)
@@ -309,11 +320,22 @@ def package_for(args, name):
     return OfflinePackage(args.scratch_root.resolve() / name)
 
 
+def macos_deployment_target(root=ROOT):
+    """MACOS_MIN_DEPLOYMENT_TARGET from upstream's versions.sh, as the release builder uses it."""
+    match = re.search(r'^MACOS_MIN_DEPLOYMENT_TARGET=(\d+)\s*$', (Path(root) / 'versions.sh').read_text(), re.MULTILINE)
+    if not match:
+        raise HarnessError('versions.sh has no MACOS_MIN_DEPLOYMENT_TARGET=<major version> line.')
+    return match.group(1)
+
+
 def swift_test(package, args, swift, plugin, build_path=None):
     """Run `swift test` on the generated package and return its exit status."""
     cache = args.scratch_root.resolve() / 'offline-module-cache'
+    # Package.swift targets the macOS version of this Mac unless this is set. The
+    # generated packages target macOS 13, like the release build.
     env = dict(os.environ, CLANG_MODULE_CACHE_PATH=str(cache / 'clang'),
-               SWIFTPM_MODULECACHE_OVERRIDE=str(cache / 'swiftpm'))
+               SWIFTPM_MODULECACHE_OVERRIDE=str(cache / 'swiftpm'),
+               SWIFTPM_MACOS_MIN_DEPLOYMENT_TARGET=macos_deployment_target())
     command = [str(swift), 'test', '--package-path', str(package.directory),
                '--scratch-path', str(build_path or package.directory / 'build'),
                '--disable-automatic-resolution', '--jobs', str(args.jobs),

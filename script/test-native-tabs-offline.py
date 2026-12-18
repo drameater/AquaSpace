@@ -24,10 +24,11 @@ def prepare(args):
     package = harness.package_for(args, 'native-tabs-offline')
     source, tests = 'Sources/NativeTabReplay/', 'Tests/NativeTabReplayTests/'
     for relative in ('model/NativeTabReplacement.swift', 'tree/nativeTabTopology.swift', 'tree/nativeTabs.swift',
-                     'util/AxUiElementMock.swift'):
+                     'util/AxUiElementMock.swift', 'util/Point.swift'):
         package.write(source + relative.split('/')[-1], harness.retarget_imports(
             harness.SwiftSource('Sources/AppBundle/' + relative).text, drop=('AppKit', 'Common'),
             add=('Foundation', 'CoreFoundation')))
+    package.write(source + 'ResOrTimeout.swift', harness.res_or_timeout_source())
     for name in ('ReplayAX.swift', 'ReplayRuntime.swift', 'ReplayNativeTabEnvironment.swift'):
         package.copy(source + name, harness.SHARED_SWIFT / name)
     for name in ('NativeTabReplayTest.swift', 'NativeTabBaselineTest.swift'):
