@@ -10,10 +10,10 @@ For build, install, update, recovery and tests of the fork, use the
 
 | Tool or step | Status in the fork |
 | --- | --- |
-| Swift toolchain and a macOS SDK | **Required.** The Command Line Tools are enough for the release build. See [Build](aquaspace.md#build). |
+| Swift toolchain and a macOS SDK | **Required.** The Command Line Tools are enough for the release build and for `swift test`, with the macOS 26.5 SDK. See [Build](aquaspace.md#build). |
 | Python 3 | **Required** for the builder, installer and tests. |
 | `script/aquaspace_signing.py --setup` | **Required once.** It replaces upstream's manual certificate step in Keychain Access. |
-| Xcode | **Required** for XCTest by `build-debug.sh`, `run-debug.sh`, `run-cli.sh`, `swift-test.sh` and `test.sh`; they stop at once without it. **Not used** by the release build, which uses `swift build`. |
+| Xcode | **Optional.** No test uses XCTest since upstream v0.22. `script/setup.sh` warns when the developer folder is not Xcode. Only Xcode can expand the SwiftUI macros of the macOS 27 SDK; with the Command Line Tools, build with the macOS 26.5 SDK. |
 | [swiftly](https://github.com/swiftlang/swiftly) | **Required** by the scripts that source `script/setup.sh` (for example `build-debug.sh`, `swift-test.sh`, `test.sh`, `generate.sh`); `setup.sh` stops without it. **Not used** by `build-release.sh` and the Python builder, which use the `swift` on your `PATH`. |
 | Bash 5 | **Required** by the scripts that source `script/setup.sh`. macOS ships Bash 3.2. `install-from-sources.sh` and `build-release.sh` work with Bash 3.2. |
 | `xcbeautify` | **Not used.** No fork script calls it. |

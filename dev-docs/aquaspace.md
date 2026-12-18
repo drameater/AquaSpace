@@ -42,6 +42,10 @@ What stays the same as stock AeroSpace:
 - The config file: `~/.aerospace.toml` or
   `$XDG_CONFIG_HOME/aerospace/aerospace.toml`. Commands and key bindings.
 - The callback environment variables (`AEROSPACE_*`).
+- `%{window-id}` and `--window-id` use the macOS window ID, as stock AeroSpace
+  does while its `experimental-native-tabs` option is off. AquaSpace ignores that
+  option and shows a config warning when it is `true`. See
+  [upstream-sync.md](upstream-sync.md#window-ids-across-managers).
 - The icon and the internal Swift module names (for example
   `Sources/AppBundle`).
 
@@ -267,23 +271,29 @@ The builder:
    them stops at once.
 2. Derives the version from Git. The short version is
    `<base>-aquaspace.<commits>.g<commit>`, for example
-   `0.21.3-aquaspace.71.g79e53f21`. `<base>` comes from the nearest tag
+   `0.22.2-aquaspace.12.g0123abcd`. `<base>` comes from the nearest tag
    `v<major>.<minor>.<patch>...` before `HEAD`, and `<commits>` is the number of
    commits since that tag. Without a tag, the version is
-   `0.21.3-aquaspace.g<commit>`. If a build input has uncommitted changes or
+   `0.22.2-aquaspace.g<commit>`. If a build input has uncommitted changes or
    untracked files, the version ends with `.dirty`. Build inputs are `Package.swift`,
-   `Package.resolved`, `Sources/`, `script/aquaspace-Info.plist`, the icon image
-   and `docs/config-examples/default-config.toml`.
+   `Package.resolved`, `Sources/`, `versions.sh`, `script/aquaspace-Info.plist`,
+   the icon image and `docs/config-examples/default-config.toml`.
 3. Sets `CFBundleVersion` to the commit time in UTC (`YYYYMMDDhhmmss`). A dirty
    build uses the build time instead. So a newer commit or a later dirty build
    always gets a higher number.
 4. Copies `Package.swift`, `Package.resolved` and `Sources/` to
-   `.debug/aquaspace/source` and writes the version and Git hash files there.
+   `.debug/aquaspace/source`. Writes `.debug/aquaspace/build-info.txt` with three
+   lines: the version, the Git hash and the short Git hash. The linker puts this
+   file into both binaries as the section `__TEXT,__aero_build`, which
+   `Sources/Common/buildInfo.swift` reads (upstream `78346bcd`).
 5. Cleans up after an interrupted build: puts back a previous app that a crash
    left in a `.staging-*` folder, then deletes the `.staging-*` folders.
 6. Runs `swift build -c release` for the products `AeroSpaceApp` and
    `aerospace`, with 2 jobs and with dependency resolution and updates
-   disabled. The build cache is `.debug/aquaspace/build`.
+   disabled. The build cache is `.debug/aquaspace/build`. It sets
+   `SWIFTPM_MACOS_MIN_DEPLOYMENT_TARGET` from `MACOS_MIN_DEPLOYMENT_TARGET` in
+   `versions.sh` (13). It deletes the two old binaries first, so that the new
+   build-info section always reaches the linker.
 7. Assembles `AquaSpace.app` in a temporary `.staging-*` folder in the output
    folder:
    - `Contents/MacOS/AquaSpace` (the `AeroSpaceApp` product) and
@@ -340,12 +350,17 @@ allow a nested sandbox. If you run the builder inside such a sandbox, for
 example the command sandbox of a coding agent, `swift build` fails. Only then,
 pass `--disable-sandbox`.
 
-On the owner's machine the macOS 27 Command Line Tools SDK lacks the SwiftUI
-macro plugin, so builds use
-`--sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk`.
+With the Command Line Tools, use
+`--sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk`. The macOS 27
+SDK declares SwiftUI's `@State` as a macro, and only Xcode has the SwiftUI macro
+plugin. See [upstream-sync.md](upstream-sync.md#build-with-the-command-line-tools-and-the-macos-265-sdk).
 
-Debug build: `./build-debug.sh` needs Xcode (for XCTest), swiftly and Bash 5.
-Without XCTest it stops at once with a message. It copies the products
+The dependencies in `Package.resolved` must be in the build cache, because the
+builder does not fetch them. On 2026-12-17 they are swift-collections 1.6.0,
+TOMLDecoder 0.4.5, HotKey 0.2.1 and ISSoundAdditions 2.0.1.
+
+Debug build: `./build-debug.sh` needs swiftly and Bash 5 (`script/setup.sh`).
+It warns when the developer folder is not Xcode. It copies the products
 `AeroSpaceApp` and `aerospace` to `.debug/`. A debug build refuses to run while
 any other manager runs.
 
@@ -577,14 +592,16 @@ WindowServer or process state.
 | `window-discovery` | `python3 script/test-window-discovery-offline.py` | Stock versus fork discovery, deferred restoration, callback ordering and user-intent rules. |
 | `native-tab-model` | `python3 script/test-native-tab-model-offline.py --sdk <path>` | Native tab bindings against the real in-memory model tree. |
 
-On 2026-11-13 the suites had 481, 60, 53, 15, 121 and 2 tests, in the order of
-the table.
+On 2026-12-17 the suites had 484, 60, 53, 15, 125 and 2 tests, in the order of
+the table. The Swift test target (see [below](#upstream-test-target)) had 509.
 
 Needs: Python 3 and Git for the Python suite; a Swift toolchain with Swift
 Testing (Swift 6 Command Line Tools or Xcode) for the Swift suites. Only
 `native-tab-model` builds the whole app library, so only it needs cached package
-dependencies (resolution is disabled) and an SDK that builds the app. On the
-owner's machine that is the SDK in the command above.
+dependencies (resolution is disabled; copy them into
+`.debug/native-tab-model-offline/build/repositories`) and an SDK that builds the
+app. On the owner's machine that is the SDK in the command above. The runners
+set `SWIFTPM_MACOS_MIN_DEPLOYMENT_TARGET` from `versions.sh`.
 
 How the Swift runners work: each writes an isolated Swift package under
 `.debug/<suite>-offline/` from production sources and memory-only stubs, then
@@ -623,10 +640,16 @@ the lifecycle.
 
 ### Upstream test target
 
-`./swift-test.sh` runs `swift test` on the package, including the fork's Swift
-Testing files in `Sources/AppBundleTests`. It needs Xcode for XCTest, swiftly
-and Bash 5, and stops at once with a message when XCTest is missing.
-`./test.sh` also builds, lints and regenerates files.
+Since upstream `cd5b6f50`, every test in `Sources/AppBundleTests` uses Swift
+Testing, so the Command Line Tools can run them:
+
+```sh
+nice -n 10 env SWIFTPM_MACOS_MIN_DEPLOYMENT_TARGET=13 swift test -j 5 \
+    --disable-automatic-resolution --sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
+```
+
+`./swift-test.sh` runs the same tests through `script/setup.sh`, which needs
+swiftly and Bash 5. `./test.sh` also builds, lints and regenerates files.
 
 ### Live harnesses
 

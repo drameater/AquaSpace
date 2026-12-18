@@ -95,6 +95,13 @@ no other new window IDs in the same refresh.
   windows involved
   ([WindowManagerHandoff.cancelPendingNativeTabAssignments](../Sources/AppBundle/WindowManagerHandoff.swift)).
   An old per-tab assignment from stock AeroSpace cannot then move the group.
+- The detector names windows by macOS window ID. The model names them by
+  upstream's `OpaqueWindowId`. With upstream's native tabs off, the two are
+  equal; `applyNativeTabUpdate` still maps them with `MacApp.opaqueWindowId(of:)`.
+  [nativeTabSeam.swift](../Sources/AppBundle/tree/nativeTabSeam.swift) lists
+  every place where the detector touches shared code.
+- Upstream v0.22 stops each AX call after 1 second. The detector counts a failed
+  or timed-out read as "no window", as it counted every failed read before.
 
 The feature uses public AX and CoreGraphics APIs and the existing AX-to-window-ID
 bridge. It adds no scripting addition, code injection, root requirement, SIP
@@ -106,7 +113,8 @@ change or screen-recording permission.
 | --- | --- | --- |
 | `python3 script/test-native-tabs-offline.py` | The production state machine and matchers, replayed with in-memory AX elements. Includes the recovery, ambiguity and Space-reset cases, and the known-window baseline. | Swift toolchain. No app. |
 | `python3 script/test-native-tab-model-offline.py --sdk <SDK>` | Recovered workspace bindings against the real in-memory tree (`TestWindow`, `TestApp`). | Swift toolchain, an SDK that builds the app, cached dependencies. No app. |
-| [NativeTabReplacementTest.swift](../Sources/AppBundleTests/tree/NativeTabReplacementTest.swift), [NativeTabWorkspaceRecoveryTest.swift](../Sources/AppBundleTests/tree/NativeTabWorkspaceRecoveryTest.swift) | Classification and real tree/workspace transfers. | The full Swift test target (`./swift-test.sh`). Upstream's XCTest cases need Xcode. |
+| [NativeTabReplacementTest.swift](../Sources/AppBundleTests/tree/NativeTabReplacementTest.swift), [NativeTabWorkspaceRecoveryTest.swift](../Sources/AppBundleTests/tree/NativeTabWorkspaceRecoveryTest.swift) | Classification and real tree/workspace transfers. | The Swift test target (`swift test`; see the [guide](aquaspace.md#upstream-test-target)). |
+| `UpstreamNativeTabsOptionTest`, and `upstreamOpaqueIdMappingStaysOff` and `upstreamSwapHeuristicDoesNotRun` in the `window-discovery` suite | Upstream's native tabs stay off, also with `experimental-native-tabs = true`. | Swift toolchain. No app. |
 | `swift run --package-path script/native-tabs-smoke NativeTabSmoke` | Real AppKit tab groups in a test process that reads only its own AX tree. | An active desktop. No Accessibility grant. |
 | [ghostty-topology](../script/native-tabs-smoke/ghostty-topology/README.md) `live.py --run-live` | Real Ghostty merges and detaches through the installed AquaSpace. | Explicit authorization, an idle desktop, dedicated test workspaces. |
 
@@ -128,6 +136,8 @@ change or screen-recording permission.
   each tab window that it has seen. A session that comes from stock can therefore
   hold per-tab rows. See the
   [handoff limits](aquaspace.md#known-limits).
-- Upstream AeroSpace is building its own native tab support. See
+- Upstream AeroSpace v0.22 has its own native tab support behind the config
+  option `experimental-native-tabs`. AquaSpace keeps it off and ignores that
+  option with a warning. See
   [upstream-sync.md](upstream-sync.md#upstream-native-tabs) for how the two
-  designs differ and the plan for a merge.
+  designs differ and how to switch.

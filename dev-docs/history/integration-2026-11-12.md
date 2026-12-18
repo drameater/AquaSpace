@@ -38,9 +38,9 @@ It came in four stages:
 | A launch or activation notification during a handoff or a stop is ignored, so a failed scan cannot end a handoff. A second stop during the first does nothing. | `87b2c589` |
 | The WindowServer window list is read once per refresh, off the main actor. | `3d0da086`, `3b4d52a6` |
 | An app that this list does not show reads its own tab baseline on its AX thread. | `b72fed2d`, `bc94822a` |
-| `getWindowLevel`: a miss that joined an older read waits for, or starts, a newer read; a failed read keeps the known levels. This deviates from upstream; see [upstream-sync.md](../upstream-sync.md#deviation-to-keep-getwindowlevel). | `3abce5b1`, `531fb9fe`, `cc484271` |
+| `getWindowLevel`: a miss that joined an older read waits for, or starts, a newer read; a failed read keeps the known levels. This deviates from upstream; see [upstream-sync.md](../upstream-sync.md#getwindowlevel-waits-for-a-fresh-windowserver-read). | `3abce5b1`, `531fb9fe`, `cc484271` |
 | Smaller fork changes in upstream files: focus admission in one call, shell command wrapping moved out of `Shell.run`, one cancellation of pending intent for an orientation change and for a no-op layout command. | `87b99b16`, `d80503c0`, `8bd8058c`, `5a2f2a44`, `0c15c5b7` |
-| Six upstream commits, listed in [upstream-sync.md](../upstream-sync.md#upstream-commits-the-fork-already-carries). | `c520f452`, `58a35a1f`, `3347d5e7`, `27f4c2df`, `e34cb3af`, `3355ae50` |
+| Six upstream commits, listed in [upstream-sync.md](../upstream-sync.md#upstream-commits-the-fork-carries). | `c520f452`, `58a35a1f`, `3347d5e7`, `27f4c2df`, `e34cb3af`, `3355ae50` |
 
 ### Builder
 
