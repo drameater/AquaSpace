@@ -1,105 +1,112 @@
 # AquaSpace
 
-<img src="resources/Assets.xcassets/AppIcon.appiconset/icon.png" alt="AquaSpace icon" width="96">
+AquaSpace is a fork of [AeroSpace](https://github.com/nikitabobko/AeroSpace), the
+i3-like tiling window manager for macOS. It adds support for native macOS tab
+groups. It installs next to stock AeroSpace, and the two pass their window state
+to each other. It is based on AeroSpace v0.22.2-Beta.
 
-AquaSpace is a personal fork of [AeroSpace](https://github.com/nikitabobko/AeroSpace),
-a tiling window manager for macOS. It keeps native macOS tab groups together
-across workspaces. It keeps AeroSpace's keyboard-driven tiling, configuration
-format and icon.
+## Differences from AeroSpace
 
-## What changes
+**Native tab groups.** AppKit gives each tab in a titlebar tab group (Finder,
+Ghostty and other apps) its own window, and AeroSpace tiles each tab as a
+separate window. AquaSpace gives the whole group one slot. When you select
+another tab, the slot keeps its workspace, its place in the tree, its size and
+its floating or fullscreen state. The slot takes the window ID of the selected
+tab. Merges and detaches are handled. AquaSpace finds a group by the
+Accessibility identity of its titlebar tab bar. Tabs that an app draws in its
+content, such as browser tabs, are not affected. AquaSpace ignores AeroSpace's
+`experimental-native-tabs` option and shows a config warning.
+[Design and limits](dev-docs/native-tabs.md).
 
-- A native tab group uses one workspace slot. Selecting another tab keeps the
-  group on its workspace.
-- Merging groups keeps the destination's workspace. A detached tab can move on
-  its own.
-- Only one window manager controls windows at a time. AquaSpace takes the
-  session (workspace assignments, layouts, focus) from stock AeroSpace when it
-  starts, and gives the session back if stock AeroSpace starts later.
-- A local updater stops the old AquaSpace before it starts the new one. A
-  failed update keeps a recovery record and never starts an old copy by itself.
+**Notification Center.** AquaSpace never manages Notification Center windows.
+AeroSpace treats a notification banner, including the macOS 27.3 "Display In
+Use" banner, as a floating dialog. When the banner closes, focus can jump to
+the most recent floating window on the workspace.
 
-AquaSpace uses the ordinary macOS Accessibility permission. It needs no sudo,
-no SIP change and no code injection.
+**One controller.** A lock and a process scan make sure that only one manager
+controls windows. At startup, AquaSpace takes the session from a running stock
+AeroSpace: workspace assignments, root layouts, floating and fullscreen state,
+and focus. If stock AeroSpace starts later, AquaSpace gives the session back and
+quits. A window that is not visible yet gets its saved assignment when it
+appears. Nested containers and their sizes are not transferred.
 
-The [AquaSpace guide](dev-docs/aquaspace.md) explains how the fork works and how
-to build, install, update, recover and test it. Dated test records are in
-[dev-docs/history](dev-docs/history/README.md).
+**Accessibility grant.** Builds are signed with a persistent local identity, so
+the grant stays valid across updates. AquaSpace never resets the grant.
+AeroSpace runs `tccutil reset Accessibility` when it asks for the permission.
 
-## Quick start
+**Failures.** If AquaSpace refuses to start or loses control, it writes
+`~/Library/Logs/AquaSpace/last-failure.txt` and exits. It never starts another
+manager.
 
-You need macOS, Python 3, Git and a Swift toolchain (the Command Line Tools are
-enough). Quit every window manager, including stock AeroSpace, before the first
-installation.
+**Updates.** The updater replaces the running app in one recorded transaction.
+An interrupted update stops with a record that `--resume`, `--confirm` or
+`--recover` can finish. There are no release builds and no Homebrew cask.
+
+**Identity.** `AquaSpace.app`, bundle ID `local.aquaspace`, CLI `aquaspace-cli`,
+with its own command socket.
+
+## Compatibility
+
+AquaSpace reads the same config as AeroSpace: `~/.aerospace.toml` or
+`$XDG_CONFIG_HOME/aerospace/aerospace.toml`. Commands, key bindings and the
+`AEROSPACE_*` callback variables are the same. The AeroSpace
+[guide](https://nikitabobko.github.io/AeroSpace/guide) and
+[command reference](https://nikitabobko.github.io/AeroSpace/commands) apply.
+
+The CLI is `/Applications/AquaSpace.app/Contents/MacOS/aquaspace-cli`. It is not
+on your `PATH`. In AquaSpace's config callbacks, `aerospace` runs
+`aquaspace-cli` through a bundled alias. Everywhere else, `aerospace` controls
+stock AeroSpace.
+
+## Build and install
+
+You need macOS 13 or later, Python 3, Git and a Swift toolchain. The Command
+Line Tools are enough. Quit stock AeroSpace before the first installation.
 
 ```sh
 git clone https://github.com/drameater/AquaSpace.git
 cd AquaSpace
-python3 script/aquaspace_signing.py --setup   # once: persistent signing identity
-./install-from-sources.sh                     # build, install and start AquaSpace
+python3 script/aquaspace_signing.py --setup   # once: create the signing identity
+./install-from-sources.sh                     # build, install to /Applications, start
 ```
 
-AquaSpace then waits for the Accessibility permission. Allow it in System
-Settings > Privacy & Security > Accessibility (called **Device Control and Data
-Access** on some macOS versions). If the installer stops waiting first (exit
-status 3), allow AquaSpace and run the `--confirm` command that the installer
-prints. To update later, run `./install-from-sources.sh` again. The guide
-explains the [build](dev-docs/aquaspace.md#build),
-[install and update](dev-docs/aquaspace.md#install-and-update) and
-[recovery](dev-docs/aquaspace.md#recovery) steps.
+With the Command Line Tools on macOS 27, add
+`--sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk` to
+`install-from-sources.sh`. The macOS 27 SDK declares SwiftUI's `@State` as a
+macro, and only Xcode has the plugin for it.
 
-The upstream Homebrew cask installs stock AeroSpace, not this fork.
+On the first start, allow AquaSpace in System Settings > Privacy & Security >
+Accessibility (System & App Protection Override on macOS 27.3). If the installer
+stops waiting first (exit status 3), allow AquaSpace and run the `--confirm`
+command that the installer prints. To update, pull and run
+`install-from-sources.sh` again.
 
-## Configuration and commands
+To switch to stock AeroSpace, start it. AquaSpace gives it the session and
+quits. To switch back, open AquaSpace.
 
-AquaSpace reads the same config files as AeroSpace:
+## Documentation
 
-- `~/.aerospace.toml`
-- `$XDG_CONFIG_HOME/aerospace/aerospace.toml` (normally
-  `~/.config/aerospace/aerospace.toml`)
+- [dev-docs/aquaspace.md](dev-docs/aquaspace.md): how the fork works. Build,
+  install, update, recovery and tests.
+- [dev-docs/native-tabs.md](dev-docs/native-tabs.md): tab group design and
+  limits.
+- [dev-docs/upstream-sync.md](dev-docs/upstream-sync.md): how upstream releases
+  are merged, and the differences that the fork keeps.
+- [dev-docs/history](dev-docs/history/README.md): dated test and diagnosis
+  records.
 
-Key bindings and the `AEROSPACE_*` callback variables stay compatible. The app
-is **AquaSpace.app** and its bundle ID is `local.aquaspace`.
-
-The CLI is `/Applications/AquaSpace.app/Contents/MacOS/aquaspace-cli`. The
-installer does not put it on your `PATH`; use the full path or make your own
-symlink. Stock `aerospace` and `aquaspace-cli` talk to different managers.
-Inside AquaSpace's own config callbacks, `aerospace` reaches AquaSpace through a
-bundled alias. Scripts outside the config must call the CLI of the manager they
-mean.
-
-The upstream [configuration guide](https://nikitabobko.github.io/AeroSpace/guide)
-and [command reference](https://nikitabobko.github.io/AeroSpace/commands) apply
-to the shared configuration and command syntax.
-
-## Switching managers
-
-Open **AquaSpace** to take over from stock AeroSpace. AquaSpace has no command
-to switch back: start stock AeroSpace, and AquaSpace gives it the session and
-quits. The session keeps workspace assignments, root layouts, floating and
-fullscreen flags, and focus. Nested containers and their sizes are rebuilt.
-
-If AquaSpace stops or refuses to start, read
-`~/Library/Logs/AquaSpace/last-failure.txt`.
-
-## Checks
-
-GitHub Actions runs only when started by hand. Its one workflow runs the offline
-Python suite on Linux; it does not build or start a window manager. Run the same
-suite locally:
+## Tests
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s script/tests -v
+python3 script/test-offline.py --sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
 ```
 
-`python3 script/test-offline.py` runs this suite and the offline Swift suites
-together. The [guide](dev-docs/aquaspace.md#tests) explains them and the live
-harnesses. Live harnesses need explicit authorization.
+This runs the Python suite and the offline Swift suites. It starts no window
+manager. GitHub Actions runs only the Python suite, on Linux, when started by
+hand.
 
-## Attribution and license
+## License
 
-AquaSpace builds on AeroSpace by [@nikitabobko](https://github.com/nikitabobko)
-and its contributors. The original icon and upstream attribution are retained.
-Licensed under the [MIT license](LICENSE.txt); third-party notices are in
-[legal](legal/README.md). To support the upstream work, see
-[AeroSpace sponsorship](https://github.com/sponsors/nikitabobko).
+[MIT](LICENSE.txt). AeroSpace is by [@nikitabobko](https://github.com/nikitabobko)
+and its contributors. The app icon is AeroSpace's. Third-party notices are in
+[legal](legal/README.md).
